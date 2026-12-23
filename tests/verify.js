@@ -123,4 +123,37 @@ assert.ok(t4.circuito === 'Monza' && t4.velPuntaReal === 352);
 const totalChars = JSON.stringify({ t1, t2, t3, t4, t5 }).length;
 console.log(`   OK: All 5 tools verified (combined JSON size: ${totalChars} chars — ultra-compact!).`);
 
+console.log('6) Testing Driver Coaching Alerts (ERS, sectors, braking, clean laps)...');
+{
+  const coach = new RaceStateManager();
+  coach.alertMinPriority = 'medium';
+  const coachAlerts = [];
+  coach.on('proactive_alert', (a) => coachAlerts.push(a));
+  const lapPkt = (lap) => ({ type: 'lapData', data: { header: { packetFormat: 2025, playerCarIndex: 0, sessionUID: 4242 }, lapData: [{ carIndex: 0, penalties: 0, cornerCuttingWarnings: 0, carPosition: 1, numPitStops: 0, ...lap }] } });
+  // Lap 1 clean baseline sectors, lap 2 loses 0.7s in sector 2
+  coach.ingestPacket(lapPkt({ currentLapNum: 1, lastLapTimeInMS: 0, sector1TimeMS: 0, sector2TimeMS: 0, currentLapInvalid: false }));
+  coach.ingestPacket(lapPkt({ currentLapNum: 2, lastLapTimeInMS: 85662, sector1TimeMS: 17657, sector2TimeMS: 35960, currentLapInvalid: false }));
+  coach.ingestPacket(lapPkt({ currentLapNum: 3, lastLapTimeInMS: 86260, sector1TimeMS: 17600, sector2TimeMS: 36660, currentLapInvalid: false }));
+  assert.ok(coachAlerts.some((a) => a.category === 'coaching_sector' && a.summary.includes('sector 2')), 'Sector-loss coaching must fire for sector 2');
+  // Invalid lap -> clean-lap coaching
+  coach.ingestPacket(lapPkt({ currentLapNum: 3, lastLapTimeInMS: 86260, sector1TimeMS: 17600, sector2TimeMS: 36660, currentLapInvalid: true }));
+  coach.ingestPacket(lapPkt({ currentLapNum: 4, lastLapTimeInMS: 90000, sector1TimeMS: 18000, sector2TimeMS: 38000, currentLapInvalid: false }));
+  assert.ok(coachAlerts.some((a) => a.category === 'coaching_clean_laps'), 'Invalid-lap coaching must fire');
+  // ERS pinned at 100%, never deployed, across laps
+  const statusPkt = { type: 'carStatus', data: { header: { packetFormat: 2025, playerCarIndex: 0, sessionUID: 4242 }, carStatusData: [{ carIndex: 0, fuelRemainingLaps: 1, ersStoreEnergy: 4_000_000, ersDeployedThisLap: 0, ersDeployMode: 1 }] } };
+  coach.ingestPacket(statusPkt);
+  coach.ingestPacket(lapPkt({ currentLapNum: 5, lastLapTimeInMS: 86000, sector1TimeMS: 17700, sector2TimeMS: 36300, currentLapInvalid: false }));
+  coach.ingestPacket(statusPkt);
+  assert.ok(coachAlerts.some((a) => a.category === 'coaching_ers'), 'Unused-ERS coaching must fire');
+  // Two late-braking slow corners in one lap
+  const telPkt = (t) => ({ type: 'carTelemetry', data: { header: { packetFormat: 2025, playerCarIndex: 0, sessionUID: 4242 }, carTelemetryData: [{ carIndex: 0, tyresInnerTemperature: [100, 100, 100, 100], ...t }] } });
+  for (let i = 0; i < 2; i++) {
+    coach.ingestPacket(telPkt({ speed: 300, brake: 1, throttle: 0 }));
+    coach.ingestPacket(telPkt({ speed: 103, brake: 0.2, throttle: 0 }));
+    coach.ingestPacket(telPkt({ speed: 110, brake: 0, throttle: 0.9 }));
+  }
+  assert.ok(coachAlerts.some((a) => a.category === 'coaching_braking'), 'Late-braking coaching must fire');
+  console.log(`   OK: coaching alerts fired (${coachAlerts.map((a) => a.category).join(', ')}).`);
+}
+
 console.log('\nALL VERIFICATION TESTS PASSED!');
