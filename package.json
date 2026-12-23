@@ -1,0 +1,16 @@
+{
+  "name": "f1-25-race-engineer",
+  "version": "1.0.0",
+  "description": "Ingeniero de Carrera con IA en tiempo real para EA Sports F1 25 usando Telemetría UDP y Gemini Live API",
+  "type": "module",
+  "main": "src/server.js",
+  "scripts": {
+    "start": "node src/server.js",
+    "test": "node tests/verify.js"
+  },
+  "dependencies": {
+    "@google/genai": "^3.10.0",
+    "dotenv": "^16.6.1",
+    "ws": "^8.23.2"
+  }
+}

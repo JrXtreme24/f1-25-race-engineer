@@ -1,0 +1,466 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>F1 25 · Ingeniero de Carrera IA (Pit Wall)</title>
+  <link rel="stylesheet" href="/styles.css" />
+</head>
+<body>
+  <!-- TOP BROADCAST BAR -->
+  <header class="topbar">
+    <div class="brand">
+      <div class="f1-badge">F1 25</div>
+      <div class="brand-text">
+        <h1 id="circuitTitle">Esperando telemetría de F1 25...</h1>
+        <span id="sessionSubtitle">Pit Wall · Ingeniero de Carrera IA</span>
+      </div>
+    </div>
+
+    <div class="topbar-status">
+      <div class="pill" id="udpPill">
+        <span class="dot"></span>
+        <span id="udpPillText">UDP :20779 Esperando</span>
+      </div>
+      <div class="pill" id="aiPill">
+        <span class="dot"></span>
+        <span id="aiPillText">Radio IA Desconectada</span>
+      </div>
+    </div>
+
+    <div class="topbar-actions">
+      <button class="btn btn-secondary" id="simToggleBtn" title="Prueba el ingeniero sin abrir el juego">
+        Simulador Demo: OFF
+      </button>
+      <button class="btn btn-ghost" id="guideBtn">Guía F1 25</button>
+      <button class="btn btn-ghost" id="settingsBtn">Ajustes</button>
+    </div>
+  </header>
+
+  <!-- SAFETY CAR / FLAG ALERT BANNER -->
+  <div class="flag-banner hidden" id="flagBanner">
+    <span class="flag-dot"></span>
+    <span id="flagBannerText">SAFETY CAR EN PISTA</span>
+    <span class="flag-delta" id="flagDeltaText"></span>
+  </div>
+
+  <!-- MAIN 3-COLUMN PIT-WALL WORKSPACE -->
+  <main class="grid-layout">
+    <!-- LEFT COLUMN: TELEMETRY, TYRES & CAR HEALTH -->
+    <section class="col-left">
+      <!-- HERO RACE SUMMARY -->
+      <div class="card hero-stats">
+        <div class="stat-box accent">
+          <span class="label">POSICIÓN</span>
+          <div class="big-val" id="posVal">P--</div>
+          <span class="sub" id="totalCarsVal">de -- coches</span>
+        </div>
+        <div class="stat-box">
+          <span class="label">VUELTA</span>
+          <div class="big-val" id="lapVal">-- / --</div>
+          <span class="sub" id="lapsRemVal">Quedan --</span>
+        </div>
+        <div class="stat-box">
+          <span class="label">ÚLTIMA VUELTA</span>
+          <div class="med-val mono" id="lastLapVal">--:--.---</div>
+          <span class="sub mono" id="bestLapVal">Mejor: --:--.---</span>
+        </div>
+        <div class="stat-box">
+          <span class="label">PENALIZACIÓN</span>
+          <div class="med-val mono" id="penaltyVal">0s</div>
+          <span class="sub" id="warningsVal">0 avisos límites</span>
+        </div>
+      </div>
+
+      <!-- GAPS AHEAD / BEHIND -->
+      <div class="card rivals-card">
+        <div class="rival-row">
+          <span class="tag ahead">DELANTE</span>
+          <span class="rival-name" id="aheadName">--</span>
+          <span class="tyre-chip" id="aheadTyre">-</span>
+          <span class="rival-gap mono" id="aheadGap">--</span>
+        </div>
+        <div class="rival-row">
+          <span class="tag behind">DETRÁS</span>
+          <span class="rival-name" id="behindName">--</span>
+          <span class="tyre-chip" id="behindTyre">-</span>
+          <span class="rival-gap mono" id="behindGap">--</span>
+        </div>
+      </div>
+
+      <!-- LIVE HUD: SPEED, GEAR, RPM, PEDALS, ERS, FUEL -->
+      <div class="card hud-card">
+        <div class="card-header">
+          <h2>Telemetría en Vivo</h2>
+          <span class="drs-badge" id="drsBadge">DRS OFF</span>
+        </div>
+        <div class="hud-main">
+          <div class="gear-box">
+            <span class="label">MARCHA</span>
+            <div class="gear-val" id="gearVal">N</div>
+          </div>
+          <div class="speed-box">
+            <div class="speed-val mono" id="speedVal">0</div>
+            <span class="unit">KM/H</span>
+          </div>
+          <div class="pedals-box">
+            <div class="bar-row">
+              <span>ACEL</span>
+              <div class="bar-track"><div class="bar-fill green" id="throttleBar"></div></div>
+            </div>
+            <div class="bar-row">
+              <span>FRENO</span>
+              <div class="bar-track"><div class="bar-fill red" id="brakeBar"></div></div>
+            </div>
+            <div class="bar-row">
+              <span>RPM</span>
+              <div class="bar-track"><div class="bar-fill rpm" id="rpmBar"></div></div>
+            </div>
+          </div>
+        </div>
+
+        <div class="powertrain-grid">
+          <div class="pt-item">
+            <div class="pt-head">
+              <span>Batería ERS</span>
+              <span class="mono" id="ersText">0% · Medio</span>
+            </div>
+            <div class="bar-track tall"><div class="bar-fill cyan" id="ersBar"></div></div>
+          </div>
+          <div class="pt-item">
+            <div class="pt-head">
+              <span>Combustible</span>
+              <span class="mono" id="fuelText">-- v (Delta --)</span>
+            </div>
+            <div class="pt-sub" id="fuelSub">Tanque: -- kg · Mezcla Estándar</div>
+          </div>
+        </div>
+      </div>
+
+      <!-- 4-CORNER TYRE & DAMAGE MONITOR -->
+      <div class="card tyres-card">
+        <div class="card-header">
+          <h2>Neumáticos y Daños</h2>
+          <div class="compound-pill">
+            <span class="tyre-chip lg" id="myTyreChip">-</span>
+            <span id="myTyreInfo">-- · 0 vueltas</span>
+          </div>
+        </div>
+
+        <div class="tyre-grid">
+          <div class="tyre-box" id="tyreFL">
+            <div class="tyre-head"><span>DEL IZQ (FL)</span><span class="wear-pct mono">0%</span></div>
+            <div class="bar-track"><div class="bar-fill wear-bar"></div></div>
+            <div class="tyre-temps mono">Int: --° · Sup: --° · Freno: --°</div>
+          </div>
+          <div class="tyre-box" id="tyreFR">
+            <div class="tyre-head"><span>DEL DER (FR)</span><span class="wear-pct mono">0%</span></div>
+            <div class="bar-track"><div class="bar-fill wear-bar"></div></div>
+            <div class="tyre-temps mono">Int: --° · Sup: --° · Freno: --°</div>
+          </div>
+          <div class="tyre-box" id="tyreRL">
+            <div class="tyre-head"><span>TRAS IZQ (RL)</span><span class="wear-pct mono">0%</span></div>
+            <div class="bar-track"><div class="bar-fill wear-bar"></div></div>
+            <div class="tyre-temps mono">Int: --° · Sup: --° · Freno: --°</div>
+          </div>
+          <div class="tyre-box" id="tyreRR">
+            <div class="tyre-head"><span>TRAS DER (RR)</span><span class="wear-pct mono">0%</span></div>
+            <div class="bar-track"><div class="bar-fill wear-bar"></div></div>
+            <div class="tyre-temps mono">Int: --° · Sup: --° · Freno: --°</div>
+          </div>
+        </div>
+
+        <div class="damage-strip">
+          <div class="dmg-pill" id="dmgFL">Alerón FL: 0%</div>
+          <div class="dmg-pill" id="dmgFR">Alerón FR: 0%</div>
+          <div class="dmg-pill" id="dmgRW">Alerón Tras: 0%</div>
+          <div class="dmg-pill" id="dmgFloor">Suelo: 0%</div>
+          <div class="dmg-pill" id="dmgEngine">Motor: 0%</div>
+        </div>
+      </div>
+    </section>
+
+    <!-- CENTER COLUMN: TEAM RADIO & AI RACE ENGINEER -->
+    <section class="col-center">
+      <div class="card radio-card">
+        <div class="radio-header">
+          <div class="engineer-id">
+            <div class="avatar-ring" id="engineerAvatar">M</div>
+            <div>
+              <h2 id="engineerTitle">Marco · Ingeniero de Carrera</h2>
+              <span class="radio-state" id="radioStateText">Presiona "Conectar Radio IA" para hablar por voz en vivo</span>
+            </div>
+          </div>
+          <button class="btn btn-primary btn-lg" id="connectRadioBtn">Conectar Radio IA</button>
+        </div>
+
+        <!-- LIVE AUDIO WAVEFORM -->
+        <div class="wave-container">
+          <canvas id="waveCanvas" width="520" height="72"></canvas>
+          <div class="wave-overlay">
+            <span id="waveBadge">RADIO EN ESPERA</span>
+          </div>
+        </div>
+
+        <!-- RADIO CONTROLS BAR -->
+        <div class="radio-controls">
+          <div class="engine-bar">
+            <div class="mode-toggle">
+              <button class="seg active" id="engineEcoBtn" title="Usa gemini-3.5-flash-lite + voz local: hasta 20x más duración de tokens">ECO · Ahorro Extremo (15x+)</button>
+              <button class="seg" id="engineLiveBtn" title="Usa Gemini 3.8 Live con voz nativa ultra realista y compresión">LIVE · Voz Nativa Gemini</button>
+            </div>
+            <div class="token-meter mono" id="tokenMeter">Tokens: 0 · Turnos: 0</div>
+          </div>
+
+          <div class="mode-toggle">
+            <button class="seg active" id="modeOpenBtn">Manos Libres (VAD)</button>
+            <button class="seg" id="modePttBtn">Push-to-Talk [Espacio]</button>
+          </div>
+          <button class="btn btn-ptt hidden" id="pttHoldBtn">MANTÉN PARA HABLAR (ESPACIO)</button>
+          <div class="radio-switches">
+            <button class="btn btn-small btn-secondary" id="muteBtn">Micrófono: ON</button>
+            <label class="switch-label" title="Ajusta para que el ruido del volante o motor no dispare el micrófono">
+              <span>Umbral Mic</span>
+              <input type="range" id="vadSlider" min="0.01" max="0.08" step="0.005" value="0.025" style="width:74px" />
+            </label>
+            <label class="switch-label">
+              <input type="checkbox" id="radioFxToggle" checked />
+              <span>Efecto Radio F1</span>
+            </label>
+            <label class="switch-label">
+              <input type="checkbox" id="proactiveToggle" checked />
+              <span>Alertas Proactivas</span>
+            </label>
+          </div>
+        </div>
+
+        <!-- QUICK RADIO CALLOUTS -->
+        <div class="quick-prompts">
+          <button class="chip" data-prompt="¿Cómo voy comparado con la telemetría real de F1 en este circuito y en qué sector pierdo tiempo?">Vs F1 Real</button>
+          <button class="chip" data-prompt="¿Cómo están mis neumáticos, temperaturas y vueltas restantes de vida?">Neumáticos</button>
+          <button class="chip" data-prompt="¿Cómo viene el clima y la lluvia?">Clima / Lluvia</button>
+          <button class="chip" data-prompt="¿Cuándo es nuestra ventana de boxes y qué conviene por el tiempo de pit lane?">Estrategia Pits</button>
+          <button class="chip" data-prompt="Dame diferencias con el de delante y el de detrás.">Diferencias</button>
+          <button class="chip" data-prompt="¿Cómo vamos de combustible y batería ERS?">Combustible / ERS</button>
+          <button class="chip" data-prompt="Revisa si tengo daños en el coche.">Daños</button>
+        </div>
+
+        <!-- LIVE RADIO TRANSCRIPT -->
+        <div class="transcript-box" id="transcriptBox">
+          <div class="msg system">
+            <span class="msg-meta">MURO DE BOXES</span>
+            <p>Bienvenido al muro. Configura tu API Key de Google Gemini en <b>Ajustes</b>, conecta la <b>Radio IA</b> y activa el <b>Simulador Demo</b> o inicia una carrera en <b>EA Sports F1 25</b>.</p>
+          </div>
+        </div>
+
+        <!-- TEXT RADIO FALLBACK INPUT -->
+        <form class="radio-input-row" id="textRadioForm">
+          <input
+            type="text"
+            id="textRadioInput"
+            placeholder="También puedes escribirle por radio a Marco (Enter para enviar)..."
+            autocomplete="off"
+          />
+          <button type="submit" class="btn btn-primary">Enviar</button>
+        </form>
+      </div>
+    </section>
+
+    <!-- RIGHT COLUMN: CIRCUIT STUDY VS REALITY, STRATEGY, WEATHER, SIMULATOR & TIMING TOWER -->
+    <section class="col-right">
+      <!-- PRE-RACE CIRCUIT STUDY & LIVE VS REAL F1 COMPARISON -->
+      <div class="card reality-card">
+        <div class="card-header">
+          <h2>Estudio del Circuito vs F1 Real</h2>
+          <span class="sub" id="realityAxleBadge">Eje: --</span>
+        </div>
+        <div class="circuit-picker-row">
+          <select id="circuitSelect" class="circuit-select"></select>
+          <button class="btn btn-small btn-primary" id="briefingBtn" title="Escucha el briefing pre-carrera por radio">Briefing</button>
+        </div>
+        <div class="reality-grid">
+          <div class="real-box">
+            <span class="label">RITMO REAL F1</span>
+            <strong class="mono" id="realRacePaceVal">--:--.---</strong>
+            <span class="sub mono" id="vsRealRaceDelta">Tu delta: --</span>
+          </div>
+          <div class="real-box">
+            <span class="label">POLE REAL F1</span>
+            <strong class="mono" id="realPoleVal">--:--.---</strong>
+            <span class="sub mono" id="realSpeedTrapVal">Punta: -- km/h</span>
+          </div>
+          <div class="real-box">
+            <span class="label">PÉRDIDA BOXES</span>
+            <strong class="mono" id="realPitLossVal">--s / --s SC</strong>
+            <span class="sub" id="realWearLevelVal">Desgaste: --</span>
+          </div>
+          <div class="real-box">
+            <span class="label">VIDA GOMAS EST.</span>
+            <strong class="mono" id="estStintVal">-- vueltas</strong>
+            <span class="sub" id="tyreWinVal">Ventana: --</span>
+          </div>
+        </div>
+        <div class="sector-compare mono" id="sectorCompareRow">
+          <span>S1: --</span><span>S2: --</span><span>S3: --</span>
+        </div>
+        <div class="reality-notes" id="realityNotes">Selecciona el circuito antes de correr para estudiar sus claves reales de F1.</div>
+      </div>
+
+      <!-- WEATHER & PIT STRATEGY -->
+      <div class="card strategy-card">
+        <div class="card-header">
+          <h2>Clima y Estrategia</h2>
+          <span class="sub mono" id="trackTempVal">Pista --°C · Aire --°C</span>
+        </div>
+        <div class="strategy-grid">
+          <div class="strat-pill">
+            <span class="label">VENTANA IDEAL</span>
+            <strong id="pitIdealVal">Vuelta --</strong>
+          </div>
+          <div class="strat-pill">
+            <span class="label">LÍMITE BOXES</span>
+            <strong id="pitLatestVal">Vuelta --</strong>
+          </div>
+          <div class="strat-pill">
+            <span class="label">SALIDA EST.</span>
+            <strong id="pitRejoinVal">P--</strong>
+          </div>
+        </div>
+        <div class="weather-current" id="weatherCurrent">Clima actual: --</div>
+        <div class="forecast-list" id="forecastList">
+          <div class="forecast-empty">Sin pronóstico disponible todavía</div>
+        </div>
+      </div>
+
+      <!-- SIMULATOR SCENARIO CONTROLS -->
+      <div class="card sim-card" id="simCard">
+        <div class="card-header">
+          <h2>Pruebas del Simulador F1 25</h2>
+          <span class="sub">Dispara alertas reales</span>
+        </div>
+        <div class="sim-buttons">
+          <button class="sim-btn" data-sim="safety_car">Safety Car</button>
+          <button class="sim-btn" data-sim="vsc">Virtual SC</button>
+          <button class="sim-btn" data-sim="rain_incoming">Lluvia en 5m</button>
+          <button class="sim-btn" data-sim="wing_damage">Daño Alerón</button>
+          <button class="sim-btn" data-sim="pit_window">Ventana Box</button>
+          <button class="sim-btn" data-sim="critical_tyres">Gomas Críticas</button>
+          <button class="sim-btn" data-sim="low_fuel">Poco Combust.</button>
+          <button class="sim-btn" data-sim="penalty">Penalización +5s</button>
+          <button class="sim-btn accent" data-sim="pit_fresh_tyres">Hacer Pit Stop</button>
+          <button class="sim-btn" data-sim="reset">Reiniciar</button>
+        </div>
+      </div>
+
+      <!-- LIVE TIMING TOWER -->
+      <div class="card tower-card">
+        <div class="card-header">
+          <h2>Clasificación en Pista</h2>
+          <span class="sub">Top 10</span>
+        </div>
+        <div class="tower-list" id="towerList">
+          <div class="forecast-empty">Esperando parrilla...</div>
+        </div>
+      </div>
+    </section>
+  </main>
+
+  <!-- SETTINGS MODAL -->
+  <div class="modal-backdrop hidden" id="settingsModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Ajustes del Ingeniero IA</h3>
+        <button class="icon-close" data-close="settingsModal">✕</button>
+      </div>
+      <form id="settingsForm" class="modal-body">
+        <label class="field">
+          <span>Google Gemini API Key</span>
+          <input type="password" id="apiKeyInput" placeholder="AIza..." autocomplete="off" />
+          <small id="apiKeyStatus">Consigue tu clave en <a href="https://aistudio.google.com/apikey" target="_blank" rel="noreferrer">Google AI Studio</a>. Se guarda localmente en tu archivo <code>.env</code>.</small>
+        </label>
+
+        <div class="field-row">
+          <label class="field">
+            <span>Nombre del Ingeniero</span>
+            <input type="text" id="engineerNameInput" value="Marco" />
+          </label>
+          <label class="field">
+            <span>Voz de Radio</span>
+            <select id="voiceSelect">
+              <option value="Charon">Charon (Masculina firme · Recomendada)</option>
+              <option value="Fenrir">Fenrir (Masculina grave)</option>
+              <option value="Puck">Puck (Masculina ágil)</option>
+              <option value="Kore">Kore (Femenina clara)</option>
+              <option value="Aoede">Aoede (Femenina cálida)</option>
+            </select>
+          </label>
+        </div>
+
+        <div class="field-row">
+          <label class="field">
+            <span>Motor de Radio IA</span>
+            <select id="radioEngineSelect">
+              <option value="eco">ECO · Ahorro Extremo (gemini-3.5-flash-lite · 15x+ duración)</option>
+              <option value="live">LIVE · Voz Nativa (gemini-3.8-live · más realista)</option>
+            </select>
+          </label>
+          <label class="field">
+            <span>Frecuencia de Alertas</span>
+            <select id="alertPrioritySelect">
+              <option value="high">Solo Importantes y Críticas (Ahorra tokens)</option>
+              <option value="critical">Solo Críticas (SC, Daños, Gomas >78%)</option>
+              <option value="medium">Todas (Incluye DRS y límites de pista)</option>
+            </select>
+          </label>
+        </div>
+
+        <label class="field">
+          <span>Modelo Gemini Live (para modo LIVE)</span>
+          <select id="modelSelect">
+            <option value="gemini-3.8-live">gemini-3.8-live (Mínima latencia · Recomendado)</option>
+            <option value="gemini-3.8-live-extended-thinking">gemini-3.8-live-extended-thinking (Estrategia avanzada)</option>
+          </select>
+        </label>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-ghost" data-close="settingsModal">Cancelar</button>
+          <button type="submit" class="btn btn-primary">Guardar Ajustes</button>
+        </div>
+      </form>
+    </div>
+  </div>
+
+  <!-- F1 25 TELEMETRY SETUP GUIDE MODAL -->
+  <div class="modal-backdrop hidden" id="guideModal">
+    <div class="modal">
+      <div class="modal-header">
+        <h3>Cómo conectar EA Sports F1 25</h3>
+        <button class="icon-close" data-close="guideModal">✕</button>
+      </div>
+      <div class="modal-body guide-content">
+        <p>En tu juego <b>EA Sports F1 25</b> en PC, entra a <b>Ajustes → Telemetría</b> y configura exactamente estos valores:</p>
+        <table class="setup-table">
+          <tr><td>Telemetría UDP</td><td><b>Sí (Activada)</b></td></tr>
+          <tr><td>Modo de difusión UDP (Broadcast)</td><td><b>No</b></td></tr>
+          <tr><td>Dirección IP UDP</td><td><b>127.0.0.1</b></td></tr>
+          <tr><td>Puerto UDP</td><td><b id="guideUdpPort">20777</b></td></tr>
+          <tr><td>Tasa de envío UDP</td><td><b>20 Hz</b> o <b>60 Hz</b></td></tr>
+          <tr><td>Formato UDP</td><td><b>2025</b> (también compatible con 2026)</td></tr>
+          <tr><td>Tu Telemetría</td><td><b>Pública</b></td></tr>
+        </table>
+        <p class="tip-box">
+          <b>¿Usas SimHub + MOZA Pit House?</b> Si SimHub recibe en <code>20777</code> y ya reenvía a MOZA en <code>20778</code>, en <b>SimHub → Games → F1 25 → Game Config → UDP Forwarding</b> agrega un segundo destino a IP <code>127.0.0.1</code> y puerto <code>20779</code> (o activa <b>Modo de difusión UDP = Sí</b> en F1 25 para compartir el <code>20777</code> con todos).
+        </p>
+        <p class="tip-box">
+          <b>Consejo Pro:</b> Usa auriculares (headset) mientras juegas para que el micrófono no capte el sonido del motor ni la propia voz de Marco. Si juegas con altavoces, cambia la radio a modo <b>Push-to-Talk [Espacio]</b>.
+        </p>
+        <div class="modal-footer">
+          <button type="button" class="btn btn-primary" data-close="guideModal">Entendido</button>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <script type="module" src="/app.js"></script>
+</body>
+</html>

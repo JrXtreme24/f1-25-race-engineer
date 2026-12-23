@@ -1,0 +1,457 @@
+// Unified HTTP + WebSocket + F1 25 UDP Telemetry Server
+import dotenv from 'dotenv';
+import dgram from 'dgram';
+import fs from 'fs';
+import http from 'http';
+import path from 'path';
+import { fileURLToPath } from 'url';
+import { WebSocketServer } from 'ws';
+import { parsePacket } from './f1/parser.js';
+import { RaceStateManager } from './f1/state.js';
+import { F125TelemetrySimulator } from './f1/simulator.js';
+import { listAllCircuits } from './f1/circuits.js';
+import { RaceEngineerAI } from './ai/engineer.js';
+
+const __filename = fileURLToPath(import.meta.url);
+const __dirname = path.dirname(__filename);
+const ROOT_DIR = path.resolve(__dirname, '..');
+const PUBLIC_DIR = path.join(ROOT_DIR, 'public');
+const ENV_PATH = path.join(ROOT_DIR, '.env');
+
+dotenv.config({ path: ENV_PATH });
+
+const HTTP_PORT = Number(process.env.PORT || 3000);
+const UDP_PORT = Number(process.env.UDP_PORT || 20779);
+const EXTRA_UDP_PORTS = UDP_PORT === 20777 ? [] : [20777];
+
+let runtimeConfig = {
+  apiKey: process.env.GEMINI_API_KEY || '',
+  radioEngine: process.env.RADIO_ENGINE || 'eco', // 'eco' (15x+ duration) | 'live' (Gemini 3.8 Live)
+  model: process.env.GEMINI_LIVE_MODEL || 'gemini-3.8-live',
+  ecoModel: process.env.GEMINI_ECO_MODEL || 'gemini-3.5-flash-lite',
+  voiceName: process.env.ENGINEER_VOICE || 'Charon',
+  engineerName: process.env.ENGINEER_NAME || 'Marco',
+  udpPort: UDP_PORT,
+  proactiveEnabled: true,
+  alertMinPriority: 'high',
+};
+
+const raceState = new RaceStateManager();
+raceState.alertMinPriority = runtimeConfig.alertMinPriority;
+const engineer = new RaceEngineerAI(raceState);
+engineer.config.apiKey = runtimeConfig.apiKey;
+engineer.config.radioEngine = runtimeConfig.radioEngine;
+engineer.config.model = runtimeConfig.model;
+engineer.config.ecoModel = runtimeConfig.ecoModel;
+engineer.config.voiceName = runtimeConfig.voiceName;
+engineer.config.engineerName = runtimeConfig.engineerName;
+
+const simulator = new F125TelemetrySimulator((buf) => {
+  const parsed = parsePacket(buf);
+  if (parsed) {
+    raceState.ingestPacket(parsed, 'simulator');
+  }
+});
+
+// ---- Helper: persist config updates cleanly to .env ----
+function saveEnvConfig(cfg) {
+  const lines = [
+    `GEMINI_API_KEY=${cfg.apiKey || ''}`,
+    `UDP_PORT=${cfg.udpPort || 20779}`,
+    `PORT=${HTTP_PORT}`,
+    `RADIO_ENGINE=${cfg.radioEngine || 'eco'}`,
+    `GEMINI_LIVE_MODEL=${cfg.model || 'gemini-3.8-live'}`,
+    `GEMINI_ECO_MODEL=${cfg.ecoModel || 'gemini-3.5-flash-lite'}`,
+    `ENGINEER_VOICE=${cfg.voiceName || 'Charon'}`,
+    `ENGINEER_NAME=${cfg.engineerName || 'Marco'}`,
+  ];
+  fs.writeFileSync(ENV_PATH, lines.join('\n') + '\n', 'utf8');
+}
+
+// ---- UDP Listeners for EA Sports F1 25 (primary port + shared 20777 broadcast fallback) ----
+const udpSockets = [];
+const activeUdpPorts = [];
+let udpListening = false;
+const recentPacketKeys = new Map(); // deduplicate if packets arrive on both 20777 & 20779
+
+function handleIncomingUdp(msg, port) {
+  if (simulator.running) {
+    simulator.stop();
+    broadcast({ type: 'log', level: 'info', message: `Telemetría real de F1 25 detectada en UDP :${port}; modo simulador desactivado.` });
+  }
+  try {
+    const parsed = parsePacket(msg);
+    if (!parsed) return;
+    if (parsed.data?.header) {
+      const h = parsed.data.header;
+      const key = `${h.packetId}:${h.overallFrameIdentifier}`;
+      const now = Date.now();
+      if (recentPacketKeys.has(key) && now - recentPacketKeys.get(key) < 500) {
+        return; // duplicate from secondary port
+      }
+      recentPacketKeys.set(key, now);
+      if (recentPacketKeys.size > 400) {
+        recentPacketKeys.clear();
+      }
+    }
+    raceState.ingestPacket(parsed, 'udp');
+  } catch {
+    // Ignore malformed non-F1 packets on shared port
+  }
+}
+
+function bindUdpPort(port, isPrimary) {
+  const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
+  sock.on('message', (msg) => handleIncomingUdp(msg, port));
+  sock.on('listening', () => {
+    udpListening = true;
+    activeUdpPorts.push(port);
+    const addr = sock.address();
+    console.log(`[UDP] Escuchando telemetría de F1 25 en ${addr.address}:${addr.port}${isPrimary ? ' (principal)' : ' (compartido/broadcast)'}`);
+  });
+  sock.on('error', (err) => {
+    if (isPrimary) {
+      console.error(`[UDP] Error en puerto principal ${port}: ${err.message}`);
+    } else {
+      console.log(`[UDP] Puerto compartido ${port} reservado por otra app (${err.code}); usando puerto principal ${UDP_PORT}.`);
+    }
+  });
+  sock.bind(port);
+  udpSockets.push(sock);
+}
+
+bindUdpPort(UDP_PORT, true);
+for (const p of EXTRA_UDP_PORTS) {
+  bindUdpPort(p, false);
+}
+
+// ---- HTTP Static + Config API Server ----
+const MIME_TYPES = {
+  '.html': 'text/html; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.js': 'application/javascript; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.png': 'image/png',
+  '.ico': 'image/x-icon',
+};
+
+function readBody(req) {
+  return new Promise((resolve, reject) => {
+    let data = '';
+    req.on('data', (chunk) => {
+      data += chunk;
+      if (data.length > 1e6) reject(new Error('Payload too large'));
+    });
+    req.on('end', () => {
+      try {
+        resolve(data ? JSON.parse(data) : {});
+      } catch (e) {
+        reject(e);
+      }
+    });
+    req.on('error', reject);
+  });
+}
+
+const server = http.createServer(async (req, res) => {
+  const urlObj = new URL(req.url, `http://localhost:${HTTP_PORT}`);
+  const pathname = urlObj.pathname;
+
+  if (pathname === '/api/health') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        ok: true,
+        udpListening,
+        udpPort: UDP_PORT,
+        simulatorRunning: simulator.running,
+        ai: engineer.getStatus(),
+      })
+    );
+    return;
+  }
+
+  if (pathname === '/api/circuits' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(JSON.stringify({ circuits: listAllCircuits(), activeTrackId: raceState.getActiveTrackId() }));
+    return;
+  }
+
+  if (pathname === '/api/config' && req.method === 'GET') {
+    res.writeHead(200, { 'Content-Type': 'application/json' });
+    res.end(
+      JSON.stringify({
+        hasApiKey: Boolean(runtimeConfig.apiKey),
+        apiKeyMasked: runtimeConfig.apiKey
+          ? `${runtimeConfig.apiKey.slice(0, 6)}...${runtimeConfig.apiKey.slice(-4)}`
+          : '',
+        radioEngine: runtimeConfig.radioEngine,
+        model: runtimeConfig.model,
+        ecoModel: runtimeConfig.ecoModel,
+        voiceName: runtimeConfig.voiceName,
+        engineerName: runtimeConfig.engineerName,
+        udpPort: runtimeConfig.udpPort,
+        proactiveEnabled: runtimeConfig.proactiveEnabled,
+        alertMinPriority: runtimeConfig.alertMinPriority,
+      })
+    );
+    return;
+  }
+
+  if (pathname === '/api/config' && req.method === 'POST') {
+    try {
+      const body = await readBody(req);
+      if (typeof body.apiKey === 'string' && body.apiKey.trim()) {
+        runtimeConfig.apiKey = body.apiKey.trim();
+      }
+      if (body.radioEngine === 'eco' || body.radioEngine === 'live') {
+        runtimeConfig.radioEngine = body.radioEngine;
+      }
+      if (typeof body.model === 'string' && body.model.trim()) {
+        runtimeConfig.model = body.model.trim();
+      }
+      if (typeof body.voiceName === 'string' && body.voiceName.trim()) {
+        runtimeConfig.voiceName = body.voiceName.trim();
+      }
+      if (typeof body.engineerName === 'string' && body.engineerName.trim()) {
+        runtimeConfig.engineerName = body.engineerName.trim();
+      }
+      if (typeof body.proactiveEnabled === 'boolean') {
+        runtimeConfig.proactiveEnabled = body.proactiveEnabled;
+        raceState.proactiveEnabled = body.proactiveEnabled;
+      }
+      if (body.alertMinPriority === 'medium' || body.alertMinPriority === 'high' || body.alertMinPriority === 'critical') {
+        runtimeConfig.alertMinPriority = body.alertMinPriority;
+        raceState.alertMinPriority = body.alertMinPriority;
+      }
+
+      engineer.config.apiKey = runtimeConfig.apiKey;
+      engineer.config.radioEngine = runtimeConfig.radioEngine;
+      engineer.config.model = runtimeConfig.model;
+      engineer.config.voiceName = runtimeConfig.voiceName;
+      engineer.config.engineerName = runtimeConfig.engineerName;
+
+      if (body.saveToEnv !== false) {
+        saveEnvConfig(runtimeConfig);
+      }
+
+      broadcast({ type: 'ai_status', status: engineer.getStatus() });
+
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true, hasApiKey: Boolean(runtimeConfig.apiKey) }));
+    } catch (err) {
+      res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: err.message }));
+    }
+    return;
+  }
+
+  // Static files from public/
+  const relPath = pathname === '/' ? '/index.html' : pathname;
+  const safePath = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
+  const filePath = path.join(PUBLIC_DIR, safePath);
+
+  if (!filePath.startsWith(PUBLIC_DIR)) {
+    res.writeHead(403);
+    res.end('Forbidden');
+    return;
+  }
+
+  fs.readFile(filePath, (err, content) => {
+    if (err) {
+      res.writeHead(404);
+      res.end('Not Found');
+      return;
+    }
+    const ext = path.extname(filePath).toLowerCase();
+    res.writeHead(200, { 'Content-Type': MIME_TYPES[ext] || 'application/octet-stream' });
+    res.end(content);
+  });
+});
+
+// ---- WebSocket Server (Browser Pit-Wall <-> Node Backend) ----
+const wss = new WebSocketServer({ server });
+
+function broadcast(payload) {
+  const raw = JSON.stringify(payload);
+  for (const client of wss.clients) {
+    if (client.readyState === 1) {
+      client.send(raw);
+    }
+  }
+}
+
+// Forward AI Race Engineer events to all connected dashboard clients
+engineer.on('status', (status) => broadcast({ type: 'ai_status', status }));
+engineer.on('audio_out', (chunk) => broadcast({ type: 'audio_out', data: chunk.data }));
+engineer.on('tts_speak', (payload) => broadcast({ type: 'tts_speak', text: payload.text }));
+engineer.on('interrupted', () => broadcast({ type: 'audio_interrupt' }));
+engineer.on('turn_complete', () => broadcast({ type: 'turn_complete' }));
+engineer.on('transcript_delta', (t) => broadcast({ type: 'transcript_delta', ...t }));
+engineer.on('transcript_final', (t) => broadcast({ type: 'transcript_final', ...t }));
+engineer.on('log', (l) => broadcast({ type: 'log', ...l }));
+engineer.on('error_event', (msg) => broadcast({ type: 'error', message: msg }));
+
+// Notify dashboard when F1 25 loads a new circuit
+raceState.on('circuit_changed', ({ trackId, profile }) => {
+  if (profile) {
+    broadcast({
+      type: 'log',
+      level: 'info',
+      message: `Circuito detectado: ${profile.name} · Ref real F1: Ritmo ${Math.floor(profile.realRacePaceMs / 60000)}:${((profile.realRacePaceMs % 60000) / 1000).toFixed(1)} · Boxes ~${profile.pitLossGreenSec}s.`,
+    });
+  }
+});
+
+// Forward Proactive Alerts from F1 telemetry to AI Race Engineer & Dashboard
+raceState.on('proactive_alert', (alert) => {
+  broadcast({ type: 'proactive_alert', alert });
+  if (engineer.connected) {
+    engineer.sendProactiveAlert(alert);
+  }
+});
+
+// Broadcast telemetry snapshot to dashboard at 10Hz
+setInterval(() => {
+  if (wss.clients.size === 0) return;
+  broadcast({
+    type: 'telemetry',
+    state: raceState.getSnapshot(),
+    simulatorRunning: simulator.running,
+  });
+}, 100);
+
+wss.on('connection', (ws) => {
+  // Send initial snapshot + AI status immediately
+  ws.send(
+    JSON.stringify({
+      type: 'init',
+      state: raceState.getSnapshot(),
+      aiStatus: engineer.getStatus(),
+      simulatorRunning: simulator.running,
+      udpPort: UDP_PORT,
+    })
+  );
+
+  ws.on('message', async (raw) => {
+    try {
+      const msg = JSON.parse(raw.toString());
+      switch (msg.type) {
+        case 'ai_connect':
+          try {
+            await engineer.connect({
+              apiKey: msg.apiKey || runtimeConfig.apiKey,
+              radioEngine: msg.radioEngine || runtimeConfig.radioEngine,
+              model: msg.model || runtimeConfig.model,
+              voiceName: msg.voiceName || runtimeConfig.voiceName,
+              engineerName: msg.engineerName || runtimeConfig.engineerName,
+            });
+          } catch (err) {
+            ws.send(JSON.stringify({ type: 'error', message: err.message }));
+          }
+          break;
+
+        case 'set_radio_engine':
+          if (msg.engine === 'eco' || msg.engine === 'live') {
+            const wasConn = engineer.connected;
+            if (wasConn) await engineer.disconnect(true);
+            runtimeConfig.radioEngine = msg.engine;
+            engineer.config.radioEngine = msg.engine;
+            saveEnvConfig(runtimeConfig);
+            broadcast({ type: 'ai_status', status: engineer.getStatus() });
+            broadcast({
+              type: 'log',
+              level: 'info',
+              message:
+                msg.engine === 'eco'
+                  ? 'Motor cambiado a ECO (gemini-3.5-flash-lite · ahorro extremo de tokens). Pulsa Conectar Radio IA.'
+                  : 'Motor cambiado a LIVE (gemini-3.8-live · voz nativa). Pulsa Conectar Radio IA.',
+            });
+          }
+          break;
+
+        case 'study_circuit':
+          if (msg.trackId !== undefined) {
+            const profile = raceState.setStudiedTrack(msg.trackId);
+            if (profile) {
+              simulator.setCircuit(profile.id);
+              broadcast({
+                type: 'telemetry',
+                state: raceState.getSnapshot(),
+                simulatorRunning: simulator.running,
+              });
+              if (msg.briefing) {
+                engineer.requestCircuitBriefing(profile.id).catch((err) => {
+                  ws.send(JSON.stringify({ type: 'error', message: err.message }));
+                });
+              }
+            }
+          }
+          break;
+
+        case 'ai_disconnect':
+          await engineer.disconnect(true);
+          break;
+
+        case 'audio_in':
+          if (msg.data) {
+            engineer.sendAudioChunk(msg.data);
+          }
+          break;
+
+        case 'audio_stream_end':
+          engineer.sendAudioStreamEnd();
+          break;
+
+        case 'driver_text':
+          if (msg.text) {
+            engineer.sendDriverText(msg.text);
+          }
+          break;
+
+        case 'sim_toggle':
+          if (msg.enabled) {
+            simulator.start();
+            broadcast({ type: 'log', level: 'info', message: 'Simulador de telemetría F1 25 activado (Interlagos).' });
+          } else {
+            simulator.stop();
+            raceState.reset();
+            broadcast({ type: 'log', level: 'info', message: 'Simulador detenido. Esperando UDP real de F1 25.' });
+          }
+          broadcast({
+            type: 'telemetry',
+            state: raceState.getSnapshot(),
+            simulatorRunning: simulator.running,
+          });
+          break;
+
+        case 'sim_trigger':
+          if (!simulator.running) {
+            simulator.start();
+          }
+          simulator.triggerScenario(msg.action);
+          break;
+
+        case 'set_proactive':
+          runtimeConfig.proactiveEnabled = Boolean(msg.enabled);
+          raceState.proactiveEnabled = runtimeConfig.proactiveEnabled;
+          break;
+
+        default:
+          break;
+      }
+    } catch (err) {
+      ws.send(JSON.stringify({ type: 'error', message: `Mensaje inválido: ${err.message}` }));
+    }
+  });
+});
+
+server.listen(HTTP_PORT, () => {
+  console.log('==============================================================');
+  console.log(`  F1 25 AI RACE ENGINEER (${runtimeConfig.engineerName})`);
+  console.log(`  Pit-Wall Dashboard: http://localhost:${HTTP_PORT}`);
+  console.log(`  Telemetría UDP F1 25: Puerto ${UDP_PORT}`);
+  console.log(`  Gemini API Key: ${runtimeConfig.apiKey ? 'Configurada' : 'Pendiente (configúrala en el dashboard o en .env)'}`);
+  console.log('==============================================================');
+});
