@@ -92,6 +92,15 @@ export class RaceStateManager extends EventEmitter {
     this.lastSector1Ms = 0;
     this.lastSector2Ms = 0;
     this.lastSector3Ms = 0;
+    // Driver coaching: personal-best sectors, lap quality, ERS usage, slow corners
+    this.bestSectorMs = [0, 0, 0];
+    this.currentLapWasInvalid = false;
+    this.invalidLapCount = 0;
+    this.bigErrorLapCount = 0;
+    this.cleanLapStreak = 0;
+    this.ersFullSinceLap = null;
+    this.brakeEvent = null;
+    this.slowCornerCountThisLap = 0;
     this.prevLapMaxWear = null;
     this.measuredWearPerLap = null;
 
@@ -304,6 +313,7 @@ export class RaceStateManager extends EventEmitter {
 
     if (player.sector1TimeMS > 0) this.lastSector1Ms = player.sector1TimeMS;
     if (player.sector2TimeMS > 0) this.lastSector2Ms = player.sector2TimeMS;
+    if (player.currentLapInvalid) this.currentLapWasInvalid = true;
 
     // Record completed lap
     if (player.currentLapNum > this.lastRecordedLap && this.lastRecordedLap > 0 && player.lastLapTimeInMS > 0) {
@@ -324,6 +334,8 @@ export class RaceStateManager extends EventEmitter {
         }
         this.prevLapMaxWear = currentMaxWear;
       }
+
+      this._coachCompletedLap(player);
 
       const lapRecord = {
         lap: this.lastRecordedLap,
@@ -391,6 +403,50 @@ export class RaceStateManager extends EventEmitter {
     this.prevState.warnings = player.cornerCuttingWarnings;
   }
 
+  // Coaching after each completed lap: where time is lost vs personal-best
+  // sectors, invalid laps and big-error laps (clean-lap consistency).
+  _coachCompletedLap(player) {
+    const sectors = [this.lastSector1Ms, this.lastSector2Ms, this.lastSector3Ms];
+    const lapMs = player.lastLapTimeInMS;
+    const wasInvalid = this.currentLapWasInvalid;
+    this.currentLapWasInvalid = false;
+    this.slowCornerCountThisLap = 0;
+
+    const isBigError = this.bestLapMs && lapMs > this.bestLapMs + 3000;
+    if (wasInvalid || isBigError) {
+      if (wasInvalid) this.invalidLapCount += 1;
+      if (isBigError) this.bigErrorLapCount += 1;
+      this.cleanLapStreak = 0;
+      if (this._canAlert('coach_clean_laps', 60000)) {
+        const reason = wasInvalid
+          ? 'Vuelta invalidada por límites de pista'
+          : `Error grande: +${((lapMs - this.bestLapMs) / 1000).toFixed(1)}s contra tu mejor vuelta`;
+        this._emitProactive('high', 'coaching_clean_laps',
+          `${reason}. Olvida el límite un rato: busca vueltas limpias seguidas y el tiempo llega solo.`);
+      }
+      return; // don't learn sectors from a spoiled lap
+    }
+    this.cleanLapStreak += 1;
+
+    // Compare against personal-best sectors BEFORE updating them, so the
+    // driver hears where this lap lost time vs their own best (ghost proxy).
+    if (this.bestSectorMs.every((v) => v > 0) && sectors.every((v) => v > 0)) {
+      const deltas = sectors.map((v, i) => (v - this.bestSectorMs[i]) / 1000);
+      const worst = deltas.indexOf(Math.max(...deltas));
+      if (deltas[worst] >= 0.3 && this._canAlert('coach_sector', 60000)) {
+        const gains = deltas
+          .map((d, i) => (d <= -0.05 ? `ganas ${Math.abs(d).toFixed(1)}s en sector ${i + 1}` : null))
+          .filter(Boolean)
+          .join(', ');
+        this._emitProactive('high', 'coaching_sector',
+          `Pierdes ${deltas[worst].toFixed(1)}s en el sector ${worst + 1} contra tu mejor vuelta${gains ? `; ${gains}` : ''}. Ahí está el tiempo.`);
+      }
+    }
+    sectors.forEach((v, i) => {
+      if (v > 0 && (!this.bestSectorMs[i] || v < this.bestSectorMs[i])) this.bestSectorMs[i] = v;
+    });
+  }
+
   _handleCarTelemetry(d) {
     for (const t of d.carTelemetryData) {
       this.carTelemetry.set(t.carIndex, t);
@@ -403,6 +459,8 @@ export class RaceStateManager extends EventEmitter {
       this.maxSpeedKmh = player.speed;
     }
 
+    this._coachBraking(player);
+
     const maxInnerTemp = Math.max(...player.tyresInnerTemperature);
     if (maxInnerTemp >= 111 && this._canAlert('tyre_overheat', 70000)) {
       this._emitProactive(
@@ -410,6 +468,29 @@ export class RaceStateManager extends EventEmitter {
         'tyre_temp',
         `Neumáticos sobrecalentados (${maxInnerTemp}°C internos). Cuida curvas rápidas para evitar blistering.`
       );
+    }
+  }
+
+  // Late-braking / low minimum-speed coaching: heavy braking from high speed
+  // down to a very slow apex usually means braking too late and getting back
+  // on throttle late. Two such corners in a lap triggers the tip.
+  _coachBraking(t) {
+    if (!this.brakeEvent && t.brake > 0.6 && t.speed > 220) {
+      this.brakeEvent = { startSpeed: t.speed, minSpeed: t.speed };
+      return;
+    }
+    if (!this.brakeEvent) return;
+    this.brakeEvent.minSpeed = Math.min(this.brakeEvent.minSpeed, t.speed);
+    if (t.throttle > 0.5 && t.brake < 0.1) {
+      const { startSpeed, minSpeed } = this.brakeEvent;
+      this.brakeEvent = null;
+      if (minSpeed < 115) {
+        this.slowCornerCountThisLap += 1;
+        if (this.slowCornerCountThisLap >= 2 && this._canAlert('coach_braking', 90000)) {
+          this._emitProactive('high', 'coaching_braking',
+            `Estás frenando muy tarde en las curvas lentas: de ${startSpeed} bajas a ${minSpeed} km/h y aceleras tarde. Frena un poco antes, gira con el coche asentado y acelera temprano a la salida.`);
+        }
+      }
     }
   }
 
@@ -425,6 +506,21 @@ export class RaceStateManager extends EventEmitter {
     const lapsRemaining = Math.max(0, (this.session.totalLaps || 0) - (playerLap.currentLapNum || 1) + 1);
     // In EA Sports F1 25, m_fuelRemainingLaps is already the MFD fuel surplus/deficit (+/- laps to finish)
     const fuelDelta = playerStatus.fuelRemainingLaps;
+
+    // ERS never deployed: battery pinned near 100% lap after lap is free
+    // power thrown away, usually lost on the long straights.
+    const ersPercent = Math.min(100, Math.max(0, (playerStatus.ersStoreEnergy / MAX_ERS_JOULES) * 100));
+    const deployedPct = (playerStatus.ersDeployedThisLap / MAX_ERS_JOULES) * 100;
+    if (ersPercent >= 95 && deployedPct < 3 && playerStatus.ersDeployMode !== 3) {
+      if (this.ersFullSinceLap === null) this.ersFullSinceLap = playerLap.currentLapNum;
+      const fullForLaps = playerLap.currentLapNum - this.ersFullSinceLap;
+      if (fullForLaps >= 1 && this._canAlert('coach_ers_unused', 120000)) {
+        this._emitProactive('high', 'coaching_ers',
+          `Batería ERS al ${Math.round(ersPercent)}% sin usar desde hace ${fullForLaps + 1} vueltas: es potencia gratis tirada. Activa Overtake en las rectas largas y vacíala ahí.`);
+      }
+    } else if (ersPercent < 90 || deployedPct >= 10) {
+      this.ersFullSinceLap = null;
+    }
 
     if (
       this.session.totalLaps > 3 &&

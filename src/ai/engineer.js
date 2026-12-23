@@ -48,6 +48,7 @@ REGLAS ESTRICTAS:
 - Usa jerga real de radio F1: "Copiado", "Box, box", "Delta positivo", "Lift and coast", "Ventana de undercut", "Aire limpio".
 - Usa SIEMPRE los datos reales de telemetría y compáralos con la referencia real de F1 cuando ayude al piloto (ritmo vs F1 real, sectores, temperatura óptima, pérdida en boxes). Nunca inventes cifras.
 - Ante [ALERTA], avisa directo al piloto sin mencionar etiquetas técnicas.
+- COACHING DE PILOTAJE: cuando la telemetría lo muestre, di dónde pierde tiempo (sector contra su mejor vuelta), si trae la batería ERS llena sin usar (Overtake en rectas largas), si frena tarde en curvas lentas (frenar antes, acelerar temprano) y si encadena vueltas invalidadas o con errores grandes (vueltas limpias seguidas antes de buscar el límite). Una sola idea por mensaje, concreta y accionable.
 ${circuitBrief ? `\nESTUDIO DEL CIRCUITO ACTUAL:\n${circuitBrief}` : ''}`;
 }
 

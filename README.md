@@ -15,6 +15,7 @@ Ingeniero de carrera en tiempo real en español (estilo GP / Bono) para **EA Spo
 - **Motor Dual de Radio IA (Ahorro de Tokens)**:
   - **Modo ECO (`gemini-3.5-flash-lite` + voz local)**: reconocimiento de voz del navegador (0 tokens en silencio) y ~15x–25x más duración de cuota por carrera.
   - **Modo LIVE (`gemini-3.8-live`)**: voz nativa bidireccional de baja latencia con compresión de ventana de contexto (`4500 → 2200` tokens), filtro de ruido VAD y herramientas en tiempo real.
+- **Coaching de pilotaje por radio**: detecta batería ERS llena sin usar (Overtake en rectas largas), en qué sector pierdes tiempo contra tu mejor vuelta, frenadas tardías en curvas lentas (frenar antes, acelerar temprano) y vueltas invalidadas/errores grandes (vueltas limpias seguidas).
 - **Simulador F1 25 integrado**: prueba alertas (Safety Car, lluvia, daño de alerón, ventana de boxes) sin abrir el juego.
 
 ## Requisitos e instalación
