@@ -1,6 +1,12 @@
 # F1 25 AI Race Engineer (Ingeniero de Carrera con IA)
 
+[![License: MIT](https://img.shields.io/badge/License-MIT-yellow.svg)](LICENSE)
+[![Node.js 20+](https://img.shields.io/badge/Node.js-20%2B-green.svg)](https://nodejs.org)
+[![EA Sports F1 25](https://img.shields.io/badge/EA%20Sports-F1%2025-red.svg)](https://www.ea.com/games/f1/f1-25)
+
 Ingeniero de carrera en tiempo real en español (estilo GP / Bono) para **EA Sports F1 25** (compatible con **formato UDP 2025 / 22 coches** y **2026 Season Pack / 24 coches**), impulsado por **Google Gemini API** y un **Dashboard Pit Wall** en vivo.
+
+> **EN:** Real-time AI race engineer in Spanish for EA Sports F1 25. Live UDP telemetry, pit wall dashboard, tyre/fuel/ERS strategy calls and two-way voice radio powered by Google Gemini. Bring your own API key.
 
 ## Características principales
 - **Telemetría UDP oficial en vivo** (`src/f1/parser.js`): velocidad, marcha, RPM, pedales, DRS, desgaste/temperaturas/blisters de los 4 neumáticos, frenos, combustible, ERS, daños aerodinámicos y mecánicos, Safety Car / VSC, radar climático y ventana de boxes.
@@ -31,6 +37,16 @@ Ve a **Ajustes → Telemetría**:
 - **Formato UDP**: `2025` o `2026`
 - **Tasa de envío**: `20 Hz` o `60 Hz`
 - **Tu Telemetría**: `Pública`
+
+## Sígueme / Follow me
+Directos y clips de sim racing con este ingeniero en acción:
+- Kick: https://kick.com/jrxtreme
+- TikTok: https://www.tiktok.com/@JrXtreme24
+- YouTube: https://www.youtube.com/@JrXtreme24
+- Instagram: https://www.instagram.com/jrxtreme24
+
+## Apoya el proyecto / Support
+Si este ingeniero te ayuda en tus carreras, una estrella ⭐ en el repo ayuda muchísimo. Pronto habrá forma de apoyar con donaciones.
 
 ## Licencia
 MIT — © 2026 JrXtreme24
