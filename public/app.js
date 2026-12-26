@@ -268,8 +268,13 @@ function updateAiStatus(status) {
   const avatar = $('engineerAvatar');
 
   btn.disabled = status.connecting;
-  $('engineerTitle').textContent = `${status.engineerName || 'Marco'} · Ingeniero de Carrera`;
-  avatar.textContent = (status.engineerName || 'M')[0].toUpperCase();
+  const engName = status.engineerName || 'Marco';
+  $('engineerTitle').textContent = `${engName} · Ingeniero de Carrera`;
+  avatar.textContent = engName[0].toUpperCase();
+  const textInput = $('textRadioInput');
+  if (textInput) {
+    textInput.placeholder = `Escribe por radio a ${engName} (Enter para enviar)...`;
+  }
 
   pill.classList.remove('live', 'speaking');
   avatar.classList.remove('speaking');
@@ -359,7 +364,7 @@ window.addEventListener('keyup', (e) => {
 
 $('muteBtn').addEventListener('click', () => {
   audioEngine.micMuted = !audioEngine.micMuted;
-  $('muteBtn').textContent = audioEngine.micMuted ? 'Micrófono: MUTE' : 'Micrófono: ON';
+  $('muteBtn').textContent = audioEngine.micMuted ? 'Mic: MUTE' : 'Mic: ON';
   $('muteBtn').classList.toggle('active', audioEngine.micMuted);
   if (audioEngine.micMuted && ws?.readyState === 1 && aiStatus.radioEngine === 'live') {
     ws.send(JSON.stringify({ type: 'audio_stream_end' }));
@@ -488,7 +493,7 @@ function renderCorner(elId, corner) {
   const bar = box.querySelector('.wear-bar');
   bar.style.width = `${Math.min(100, pct)}%`;
   bar.style.background = wearColor(pct);
-  box.querySelector('.tyre-temps').textContent = `Int: ${corner.innerTemp}° · Sup: ${corner.surfaceTemp}° · Freno: ${corner.brakeTemp}°`;
+  box.querySelector('.tyre-temps').textContent = `Int: ${corner.innerTemp}° · Sup: ${corner.surfaceTemp}° · Fr: ${corner.brakeTemp}°`;
 }
 
 function renderDamagePill(elId, label, pct) {
@@ -615,6 +620,31 @@ function renderTelemetry(s) {
   $('throttleBar').style.width = `${s.telemetry.throttle}%`;
   $('brakeBar').style.width = `${s.telemetry.brake}%`;
   $('rpmBar').style.width = `${s.telemetry.revLightsPercent}%`;
+  if ($('throttlePct')) $('throttlePct').textContent = `${s.telemetry.throttle}%`;
+  if ($('brakePct')) $('brakePct').textContent = `${s.telemetry.brake}%`;
+  if ($('rpmPct')) $('rpmPct').textContent = `${s.telemetry.revLightsPercent}%`;
+  if ($('rpmText')) $('rpmText').textContent = `${(s.telemetry.rpm || 0).toLocaleString()} RPM`;
+
+  // Update 15-LED F1 shift lights
+  const ledsWrap = $('revLeds');
+  if (ledsWrap) {
+    if (ledsWrap.children.length === 0) {
+      for (let i = 0; i < 15; i++) {
+        const d = document.createElement('div');
+        d.className = 'rev-led';
+        ledsWrap.appendChild(d);
+      }
+    }
+    const litCount = Math.round(((s.telemetry.revLightsPercent || 0) / 100) * 15);
+    for (let i = 0; i < 15; i++) {
+      const el = ledsWrap.children[i];
+      if (i < litCount) {
+        el.className = i < 5 ? 'rev-led on-green' : i < 10 ? 'rev-led on-red' : 'rev-led on-purple';
+      } else {
+        el.className = 'rev-led';
+      }
+    }
+  }
 
   const drs = $('drsBadge');
   drs.classList.remove('allowed', 'active');
@@ -631,7 +661,7 @@ function renderTelemetry(s) {
   $('ersBar').style.width = `${s.powertrain.ersPercent}%`;
   $('ersText').textContent = `${s.powertrain.ersPercent}% · ${s.powertrain.ersDeployMode}`;
   const fd = s.powertrain.fuelDeltaLaps;
-  $('fuelText').textContent = `${s.powertrain.fuelRemainingLaps}v (${fd >= 0 ? '+' : ''}${fd}v)`;
+  $('fuelText').textContent = `Delta ${fd >= 0 ? '+' : ''}${fd}v`;
   $('fuelSub').textContent = `Tanque: ${s.powertrain.fuelInTankKg} kg · Mezcla ${s.powertrain.fuelMix}`;
 
   const chip = $('myTyreChip');
@@ -645,9 +675,39 @@ function renderTelemetry(s) {
   renderCorner('tyreRL', s.tyres.rl);
   renderCorner('tyreRR', s.tyres.rr);
 
-  renderDamagePill('dmgFL', 'Alerón FL', s.damage.frontLeftWing);
-  renderDamagePill('dmgFR', 'Alerón FR', s.damage.frontRightWing);
-  renderDamagePill('dmgRW', 'Alerón Tras', s.damage.rearWing);
+  // Update in-game F1 25 style mini 4-tyre & wing graphic next to speed
+  const updateHudWheel = (rectId, txtId, wearVal) => {
+    const pct = Math.round(wearVal || 0);
+    const col = wearColor(pct);
+    const rect = $(rectId);
+    const txt = $(txtId);
+    if (rect) rect.setAttribute('fill', col);
+    if (txt) {
+      txt.textContent = `${pct}%`;
+      txt.style.color = col;
+    }
+  };
+  updateHudWheel('hudTyreRectFL', 'hudWearFL', s.tyres.fl.wear);
+  updateHudWheel('hudTyreRectFR', 'hudWearFR', s.tyres.fr.wear);
+  updateHudWheel('hudTyreRectRL', 'hudWearRL', s.tyres.rl.wear);
+  updateHudWheel('hudTyreRectRR', 'hudWearRR', s.tyres.rr.wear);
+
+  const ring = $('hudCompoundRing');
+  const cTxt = $('hudCompoundText');
+  if (ring) ring.setAttribute('stroke', s.tyres.compoundColor || '#94a3b8');
+  if (cTxt) {
+    cTxt.textContent = s.tyres.compoundCode || '-';
+    cTxt.setAttribute('fill', s.tyres.compoundColor || '#94a3b8');
+  }
+
+  const wingColor = (pct) => (pct >= 25 ? '#e10600' : pct >= 10 ? '#f97316' : '#475569');
+  if ($('hudWingFL')) $('hudWingFL').setAttribute('fill', wingColor(s.damage.frontLeftWing));
+  if ($('hudWingFR')) $('hudWingFR').setAttribute('fill', wingColor(s.damage.frontRightWing));
+  if ($('hudWingRW')) $('hudWingRW').setAttribute('fill', wingColor(s.damage.rearWing));
+
+  renderDamagePill('dmgFL', 'FL', s.damage.frontLeftWing);
+  renderDamagePill('dmgFR', 'FR', s.damage.frontRightWing);
+  renderDamagePill('dmgRW', 'Tras', s.damage.rearWing);
   renderDamagePill('dmgFloor', 'Suelo', s.damage.floor);
   renderDamagePill('dmgEngine', 'Motor', s.damage.engine);
 
