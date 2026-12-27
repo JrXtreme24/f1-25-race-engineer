@@ -4,6 +4,7 @@ import dgram from 'dgram';
 import fs from 'fs';
 import http from 'http';
 import path from 'path';
+import { spawn } from 'child_process';
 import { fileURLToPath } from 'url';
 import { WebSocketServer } from 'ws';
 import { parsePacket } from './f1/parser.js';
@@ -220,6 +221,29 @@ const server = http.createServer(async (req, res) => {
     return;
   }
 
+  if (pathname === '/api/launch-overlay' && req.method === 'POST') {
+    try {
+      const psScript = path.join(ROOT_DIR, 'overlay-window.ps1');
+      if (process.platform !== 'win32' || !fs.existsSync(psScript)) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Ventana flotante TopMost solo disponible en Windows.' }));
+        return;
+      }
+      const child = spawn(
+        'powershell.exe',
+        ['-NoProfile', '-ExecutionPolicy', 'Bypass', '-File', psScript],
+        { detached: true, stdio: 'ignore' }
+      );
+      child.unref();
+      res.writeHead(200, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: true }));
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: err.message }));
+    }
+    return;
+  }
+
   // Static files from public/
   const relPath = pathname === '/' ? '/index.html' : pathname;
   const safePath = path.normalize(relPath).replace(/^(\.\.[/\\])+/, '');
@@ -409,6 +433,20 @@ wss.on('connection', (ws) => {
         case 'set_proactive':
           runtimeConfig.proactiveEnabled = Boolean(msg.enabled);
           raceState.proactiveEnabled = runtimeConfig.proactiveEnabled;
+          break;
+
+        case 'speaking_state':
+          // Relay real-time audio playback / mic speaking state to OBS & in-game overlays
+          broadcast({
+            type: 'speaking_state',
+            role: msg.role === 'driver' ? 'driver' : 'engineer',
+            active: Boolean(msg.active),
+            level: Number(msg.level || 0),
+          });
+          break;
+
+        case 'overlay_test':
+          broadcast({ type: 'overlay_test' });
           break;
 
         default:

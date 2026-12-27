@@ -23,11 +23,13 @@ function base64ToInt16Array(base64) {
 }
 
 export class TeamRadioAudioEngine {
-  constructor({ onMicChunk, onSpeechEnd, onEcoTranscript, onLevel }) {
+  constructor({ onMicChunk, onSpeechEnd, onEcoTranscript, onSpeakingState, onLevel }) {
     this.onMicChunk = onMicChunk;
     this.onSpeechEnd = onSpeechEnd;
     this.onEcoTranscript = onEcoTranscript;
+    this.onSpeakingState = onSpeakingState;
     this.onLevel = onLevel;
+    this._lastDriverSpeaking = false;
 
     this.captureCtx = null;
     this.playbackCtx = null;
@@ -256,15 +258,18 @@ export class TeamRadioAudioEngine {
         this.isSpeakingTts = true;
         this.playRadioBeep('start');
         if (this.onLevel) this.onLevel('engineer', 0.65);
+        if (this.onSpeakingState) this.onSpeakingState('engineer', true, 0.85);
       };
       utter.onend = () => {
         this.isSpeakingTts = false;
         this.playRadioBeep('end');
         if (this.onLevel) this.onLevel('engineer', 0);
+        if (this.onSpeakingState) this.onSpeakingState('engineer', false, 0);
       };
       utter.onerror = () => {
         this.isSpeakingTts = false;
         if (this.onLevel) this.onLevel('engineer', 0);
+        if (this.onSpeakingState) this.onSpeakingState('engineer', false, 0);
       };
 
       window.speechSynthesis.speak(utter);
@@ -327,6 +332,12 @@ export class TeamRadioAudioEngine {
         }
       }
 
+      const driverActive = transmitting && rms >= this.vadThreshold;
+      if (driverActive !== this._lastDriverSpeaking) {
+        this._lastDriverSpeaking = driverActive;
+        if (this.onSpeakingState) this.onSpeakingState('driver', driverActive, Math.min(1, rms * 5.5));
+      }
+
       if (this.onLevel) {
         this.onLevel('driver', transmitting ? Math.min(1, rms * 5.5) : 0);
       }
@@ -367,6 +378,7 @@ export class TeamRadioAudioEngine {
     if (!this.isPlayingTurn) {
       this.isPlayingTurn = true;
       this.playRadioBeep('start');
+      if (this.onSpeakingState) this.onSpeakingState('engineer', true, 0.9);
     }
 
     const float32 = new Float32Array(int16.length);
@@ -403,8 +415,9 @@ export class TeamRadioAudioEngine {
     this.activeSources.add(src);
     src.onended = () => {
       this.activeSources.delete(src);
-      if (this.activeSources.size === 0 && this.onLevel) {
-        this.onLevel('engineer', 0);
+      if (this.activeSources.size === 0) {
+        if (this.onLevel) this.onLevel('engineer', 0);
+        if (this.onSpeakingState) this.onSpeakingState('engineer', false, 0);
       }
     };
   }
@@ -444,6 +457,9 @@ export class TeamRadioAudioEngine {
     this.isPlayingTurn = false;
     if (this.onLevel) {
       this.onLevel('engineer', 0);
+    }
+    if (this.onSpeakingState) {
+      this.onSpeakingState('engineer', false, 0);
     }
   }
 }

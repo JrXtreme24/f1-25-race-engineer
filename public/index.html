@@ -32,6 +32,9 @@
       <button class="btn btn-secondary" id="simToggleBtn" title="Prueba el ingeniero sin abrir el juego">
         Simulador Demo: OFF
       </button>
+      <button class="btn btn-secondary" id="overlayBtn" title="Superponer la radio IA en F1 25 y en tu stream (OBS/Kick/TikTok)">
+        Overlay OBS / Juego
+      </button>
       <button class="btn btn-ghost" id="guideBtn">Guía F1 25</button>
       <button class="btn btn-ghost" id="settingsBtn">Ajustes</button>
     </div>
@@ -457,6 +460,50 @@
           <button type="submit" class="btn btn-primary">Guardar Ajustes</button>
         </div>
       </form>
+    </div>
+  </div>
+
+  <!-- OVERLAY STREAM (OBS) & IN-GAME FLOATING MODAL -->
+  <div class="modal-backdrop hidden" id="overlayModal">
+    <div class="modal modal-wide">
+      <div class="modal-header">
+        <h3>Overlay Team Radio IA (OBS Stream y Juego)</h3>
+        <button class="icon-close" data-close="overlayModal">✕</button>
+      </div>
+      <div class="modal-body">
+        <div class="overlay-section">
+          <h4>1. Para tu Stream (OBS Studio · Kick / TikTok / YouTube)</h4>
+          <p class="sub">Agrega una <b>Fuente de Navegador (Browser Source)</b> en OBS de tamaño <b>460 × 190</b> con fondo transparente usando una de estas URLs:</p>
+          <div class="copy-row">
+            <input type="text" readonly id="obsAutoUrl" value="http://localhost:3000/overlay.html" />
+            <button type="button" class="btn btn-small btn-secondary" data-copy="obsAutoUrl">Copiar (Auto F1 TV)</button>
+          </div>
+          <small class="sub">Aparece con animación estilo TV F1 solo cuando habla el ingeniero o hay alerta, y se oculta a los 6s.</small>
+
+          <div class="copy-row" style="margin-top:8px;">
+            <input type="text" readonly id="obsAlwaysUrl" value="http://localhost:3000/overlay.html?always=1" />
+            <button type="button" class="btn btn-small btn-secondary" data-copy="obsAlwaysUrl">Copiar (Siempre Visible)</button>
+          </div>
+          <small class="sub">Se queda fijo en tu stream todo el tiempo para que la gente vea siempre el estado de la IA.</small>
+        </div>
+
+        <div class="overlay-section">
+          <h4>2. Superponer sobre EA Sports F1 25 (para verlo mientras conduces)</h4>
+          <p class="sub">Pon F1 25 en modo <b>Ventana sin bordes (Borderless Windowed)</b> y abre la ventana flotante fijada siempre encima:</p>
+          <div class="overlay-actions-row">
+            <button type="button" class="btn btn-primary" id="launchFloatingOverlayBtn">Abrir Ventana Flotante sobre F1 25</button>
+            <button type="button" class="btn btn-secondary" id="testOverlayBtn">Probar Animación Radio</button>
+            <a class="btn btn-ghost" href="/overlay.html?always=1" target="_blank" rel="noreferrer">Abrir en Pestaña</a>
+          </div>
+          <p class="tip-box" style="margin-top:8px;">
+            <b>Tip con SimHub:</b> También puedes pegar <code>http://localhost:3000/overlay.html</code> como Web Overlay dentro de SimHub Dash Studio para tenerlo transparente y sin bordes sobre el juego, igual que tus dashboards de SimHub.
+          </p>
+        </div>
+
+        <div class="modal-footer">
+          <button type="button" class="btn btn-primary" data-close="overlayModal">Listo</button>
+        </div>
+      </div>
     </div>
   </div>
 

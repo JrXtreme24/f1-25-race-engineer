@@ -1254,6 +1254,54 @@ body {
   box-shadow: 0 24px 60px rgba(0, 0, 0, 0.65);
 }
 
+.modal.modal-wide {
+  max-width: 580px;
+}
+
+.overlay-section {
+  display: flex;
+  flex-direction: column;
+  gap: 6px;
+  padding: 12px;
+  background: var(--panel-alt);
+  border: 1px solid var(--border);
+  border-radius: 10px;
+}
+
+.overlay-section h4 {
+  font-size: 13px;
+  color: #f8fafc;
+}
+
+.copy-row {
+  display: flex;
+  gap: 8px;
+}
+
+.copy-row input {
+  flex: 1;
+  background: #0a0d14;
+  border: 1px solid var(--border);
+  border-radius: 7px;
+  padding: 7px 10px;
+  color: var(--cyan);
+  font-family: 'Cascadia Code', Consolas, monospace;
+  font-size: 12px;
+}
+
+.overlay-actions-row {
+  display: flex;
+  gap: 8px;
+  flex-wrap: wrap;
+  margin-top: 4px;
+}
+
+.overlay-actions-row a.btn {
+  text-decoration: none;
+  display: inline-flex;
+  align-items: center;
+}
+
 .modal-header {
   display: flex;
   justify-content: space-between;

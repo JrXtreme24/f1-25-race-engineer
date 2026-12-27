@@ -1,0 +1,590 @@
+<!DOCTYPE html>
+<html lang="es">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>F1 25 · Team Radio Overlay (OBS &amp; In-Game)</title>
+  <style>
+    :root {
+      --f1-red: #e10600;
+      --cyan: #00d2ff;
+      --yellow: #ffd12e;
+      --green: #22c55e;
+      --text: #f8fafc;
+      --muted: #94a3b8;
+    }
+
+    * {
+      box-sizing: border-box;
+      margin: 0;
+      padding: 0;
+    }
+
+    html, body {
+      width: 100%;
+      height: 100%;
+      background: transparent !important;
+      overflow: hidden;
+      font-family: 'Segoe UI', system-ui, -apple-system, sans-serif;
+      color: var(--text);
+      user-select: none;
+    }
+
+    .stage {
+      width: 100%;
+      height: 100%;
+      display: flex;
+      align-items: flex-start;
+      justify-content: flex-start;
+      padding: 10px;
+    }
+
+    .stage.pos-bottom {
+      align-items: flex-end;
+    }
+
+    .stage.pos-right {
+      justify-content: flex-end;
+    }
+
+    /* F1 TV BROADCAST TEAM RADIO CARD */
+    .radio-hud {
+      width: 440px;
+      max-width: calc(100vw - 20px);
+      background: linear-gradient(135deg, rgba(10, 13, 20, 0.93) 0%, rgba(18, 23, 35, 0.90) 100%);
+      border: 1px solid rgba(255, 255, 255, 0.14);
+      border-left: 5px solid var(--f1-red);
+      border-radius: 12px;
+      box-shadow: 0 14px 38px rgba(0, 0, 0, 0.65), 0 0 24px rgba(225, 6, 0, 0.18);
+      backdrop-filter: blur(12px);
+      overflow: hidden;
+      transform: translateY(0) scale(1);
+      opacity: 1;
+      transition: opacity 0.35s ease, transform 0.35s cubic-bezier(0.22, 1, 0.36, 1), border-color 0.25s ease, box-shadow 0.25s ease;
+    }
+
+    .radio-hud.hidden-idle {
+      opacity: 0;
+      transform: translateY(-16px) scale(0.97);
+      pointer-events: none;
+    }
+
+    .radio-hud.speaking-engineer {
+      border-left-color: var(--f1-red);
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.7), 0 0 32px rgba(225, 6, 0, 0.45);
+    }
+
+    .radio-hud.speaking-driver {
+      border-left-color: var(--cyan);
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.7), 0 0 28px rgba(0, 210, 255, 0.38);
+    }
+
+    .radio-hud.alert-mode {
+      border-left-color: var(--yellow);
+      box-shadow: 0 14px 40px rgba(0, 0, 0, 0.7), 0 0 32px rgba(255, 209, 46, 0.4);
+    }
+
+    /* TOP BROADCAST STRIP */
+    .hud-top {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      gap: 10px;
+      padding: 9px 13px 7px;
+      background: rgba(255, 255, 255, 0.03);
+      border-bottom: 1px solid rgba(255, 255, 255, 0.08);
+    }
+
+    .hud-identity {
+      display: flex;
+      align-items: center;
+      gap: 9px;
+      min-width: 0;
+    }
+
+    .avatar {
+      width: 30px;
+      height: 30px;
+      border-radius: 50%;
+      background: linear-gradient(135deg, var(--f1-red), #7f1d1d);
+      display: flex;
+      align-items: center;
+      justify-content: center;
+      font-weight: 900;
+      font-size: 14px;
+      border: 2px solid rgba(255, 255, 255, 0.25);
+      flex-shrink: 0;
+    }
+
+    .radio-hud.speaking-engineer .avatar {
+      animation: glowPulse 0.85s infinite;
+    }
+
+    .radio-hud.speaking-driver .avatar {
+      background: linear-gradient(135deg, #0284c7, #0e7490);
+    }
+
+    .title-wrap {
+      display: flex;
+      flex-direction: column;
+      min-width: 0;
+    }
+
+    .tag-line {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      font-size: 10px;
+      font-weight: 900;
+      letter-spacing: 1.3px;
+      text-transform: uppercase;
+      color: var(--f1-red);
+    }
+
+    .radio-hud.speaking-driver .tag-line { color: var(--cyan); }
+    .radio-hud.alert-mode .tag-line { color: var(--yellow); }
+
+    .live-dot {
+      width: 7px;
+      height: 7px;
+      border-radius: 50%;
+      background: currentColor;
+      box-shadow: 0 0 8px currentColor;
+      animation: blink 0.9s infinite;
+    }
+
+    .radio-hud.idle-visible .live-dot {
+      animation: none;
+      opacity: 0.45;
+    }
+
+    .speaker-name {
+      font-size: 16px;
+      font-weight: 900;
+      letter-spacing: 0.3px;
+      line-height: 1.1;
+      white-space: nowrap;
+      overflow: hidden;
+      text-overflow: ellipsis;
+    }
+
+    .hud-badges {
+      display: flex;
+      align-items: center;
+      gap: 6px;
+      flex-shrink: 0;
+    }
+
+    .meta-pill {
+      font-family: 'Cascadia Code', Consolas, monospace;
+      font-size: 11px;
+      font-weight: 700;
+      padding: 3px 7px;
+      border-radius: 5px;
+      background: rgba(15, 23, 42, 0.85);
+      border: 1px solid rgba(255, 255, 255, 0.12);
+      color: #cbd5e1;
+    }
+
+    .status-pill {
+      font-size: 10px;
+      font-weight: 800;
+      letter-spacing: 0.7px;
+      padding: 3px 8px;
+      border-radius: 999px;
+      text-transform: uppercase;
+      background: rgba(100, 116, 139, 0.25);
+      color: #cbd5e1;
+    }
+
+    .radio-hud.speaking-engineer .status-pill {
+      background: rgba(225, 6, 0, 0.28);
+      color: #fecaca;
+      border: 1px solid rgba(225, 6, 0, 0.65);
+    }
+
+    .radio-hud.speaking-driver .status-pill {
+      background: rgba(0, 210, 255, 0.22);
+      color: #bae6fd;
+      border: 1px solid rgba(0, 210, 255, 0.55);
+    }
+
+    .radio-hud.alert-mode .status-pill {
+      background: rgba(255, 209, 46, 0.22);
+      color: #fef08a;
+      border: 1px solid rgba(255, 209, 46, 0.55);
+    }
+
+    /* EQUALIZER WAVEFORM BAR */
+    .eq-wrap {
+      padding: 7px 13px 4px;
+      display: flex;
+      align-items: center;
+      gap: 3px;
+      height: 36px;
+    }
+
+    .eq-bar {
+      flex: 1;
+      height: 4px;
+      border-radius: 99px;
+      background: #475569;
+      transition: height 0.08s ease, background 0.18s ease;
+    }
+
+    .radio-hud.speaking-engineer .eq-bar {
+      background: linear-gradient(180deg, #ff4d4d 0%, var(--f1-red) 100%);
+      box-shadow: 0 0 8px rgba(225, 6, 0, 0.45);
+    }
+
+    .radio-hud.speaking-driver .eq-bar {
+      background: linear-gradient(180deg, #67e8f9 0%, var(--cyan) 100%);
+      box-shadow: 0 0 8px rgba(0, 210, 255, 0.4);
+    }
+
+    .radio-hud.alert-mode .eq-bar {
+      background: linear-gradient(180deg, #fef08a 0%, var(--yellow) 100%);
+    }
+
+    /* LIVE CAPTION / SUBTITLE BOX */
+    .caption-box {
+      padding: 6px 13px 12px;
+      font-size: 14px;
+      font-weight: 600;
+      line-height: 1.38;
+      color: #f8fafc;
+      min-height: 44px;
+      text-shadow: 0 1px 3px rgba(0, 0, 0, 0.8);
+    }
+
+    .caption-box .quote {
+      color: #94a3b8;
+      font-style: italic;
+      font-weight: 500;
+      font-size: 13px;
+    }
+
+    .compact .caption-box {
+      font-size: 13px;
+      min-height: 34px;
+      padding: 4px 12px 9px;
+    }
+
+    .compact .eq-wrap {
+      height: 28px;
+      padding: 5px 12px 2px;
+    }
+
+    @keyframes blink {
+      0%, 100% { opacity: 1; }
+      50% { opacity: 0.3; }
+    }
+
+    @keyframes glowPulse {
+      0%, 100% { box-shadow: 0 0 0 0 rgba(225, 6, 0, 0.65); }
+      50% { box-shadow: 0 0 0 6px rgba(225, 6, 0, 0); }
+    }
+  </style>
+</head>
+<body>
+  <div class="stage" id="stage">
+    <div class="radio-hud idle-visible" id="radioHud">
+      <div class="hud-top">
+        <div class="hud-identity">
+          <div class="avatar" id="avatarLetter">M</div>
+          <div class="title-wrap">
+            <span class="tag-line"><span class="live-dot"></span><span id="tagLabel">TEAM RADIO · IA</span></span>
+            <span class="speaker-name" id="speakerName">INGENIERO DE CARRERA</span>
+          </div>
+        </div>
+        <div class="hud-badges">
+          <span class="meta-pill" id="raceMetaPill">P-- · V--</span>
+          <span class="status-pill" id="statusPill">LISTO</span>
+        </div>
+      </div>
+
+      <div class="eq-wrap" id="eqWrap"></div>
+
+      <div class="caption-box" id="captionBox">
+        <span class="quote">Canal de radio listo · esperando transmisión...</span>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const params = new URLSearchParams(location.search);
+    const alwaysVisible = params.get('always') === '1';
+    const compact = params.get('compact') === '1';
+    const hideDelayMs = Math.max(2000, Number(params.get('hideMs') || 6500));
+
+    const stage = document.getElementById('stage');
+    const hud = document.getElementById('radioHud');
+    const avatarLetter = document.getElementById('avatarLetter');
+    const tagLabel = document.getElementById('tagLabel');
+    const speakerNameEl = document.getElementById('speakerName');
+    const raceMetaPill = document.getElementById('raceMetaPill');
+    const statusPill = document.getElementById('statusPill');
+    const captionBox = document.getElementById('captionBox');
+    const eqWrap = document.getElementById('eqWrap');
+
+    if (params.get('pos') === 'bottom') stage.classList.add('pos-bottom');
+    if (params.get('align') === 'right') stage.classList.add('pos-right');
+    if (compact) hud.classList.add('compact');
+    if (!alwaysVisible) hud.classList.add('hidden-idle');
+
+    // Build 28 F1 TV equalizer bars
+    const BAR_COUNT = 28;
+    const bars = [];
+    for (let i = 0; i < BAR_COUNT; i++) {
+      const b = document.createElement('div');
+      b.className = 'eq-bar';
+      eqWrap.appendChild(b);
+      bars.push(b);
+    }
+
+    let engineerName = 'INGENIERO IA';
+    let speakingRole = null; // null | 'engineer' | 'driver' | 'alert'
+    let energyLevel = 0;
+    let hideTimer = null;
+    let speakFallbackTimer = null;
+    let ws = null;
+
+    function showHud(mode, label, speaker, statusText, captionHtml, holdMs = hideDelayMs) {
+      hud.classList.remove('hidden-idle', 'idle-visible', 'speaking-engineer', 'speaking-driver', 'alert-mode');
+      if (mode === 'engineer') hud.classList.add('speaking-engineer');
+      else if (mode === 'driver') hud.classList.add('speaking-driver');
+      else if (mode === 'alert') hud.classList.add('alert-mode');
+      else hud.classList.add('idle-visible');
+
+      tagLabel.textContent = label;
+      speakerNameEl.textContent = speaker;
+      avatarLetter.textContent = (speaker || 'I')[0].toUpperCase();
+      statusPill.textContent = statusText;
+      if (captionHtml !== null) {
+        captionBox.innerHTML = captionHtml;
+      }
+
+      if (hideTimer) clearTimeout(hideTimer);
+      if (holdMs > 0) {
+        hideTimer = setTimeout(() => {
+          if (speakingRole === null) {
+            setIdle();
+          }
+        }, holdMs);
+      }
+    }
+
+    function setIdle() {
+      speakingRole = null;
+      energyLevel = 0;
+      hud.classList.remove('speaking-engineer', 'speaking-driver', 'alert-mode');
+      hud.classList.add('idle-visible');
+      tagLabel.textContent = 'TEAM RADIO · IA';
+      speakerNameEl.textContent = engineerName;
+      avatarLetter.textContent = engineerName[0].toUpperCase();
+      statusPill.textContent = 'EN ESPERA';
+      if (!alwaysVisible) {
+        hud.classList.add('hidden-idle');
+      }
+    }
+
+    function escapeHtml(str) {
+      return String(str || '')
+        .replace(/&/g, '&amp;')
+        .replace(/</g, '&lt;')
+        .replace(/>/g, '&gt;');
+    }
+
+    function triggerEngineerSpeech(text, estimatedMs = 0) {
+      speakingRole = 'engineer';
+      energyLevel = 0.85;
+      showHud(
+        'engineer',
+        'TEAM RADIO · INGENIERO IA',
+        engineerName,
+        'HABLANDO',
+        escapeHtml(text),
+        0
+      );
+      if (speakFallbackTimer) clearTimeout(speakFallbackTimer);
+      if (estimatedMs > 0) {
+        speakFallbackTimer = setTimeout(() => {
+          if (speakingRole === 'engineer') {
+            speakingRole = null;
+            energyLevel = 0;
+            showHud('idle', 'TEAM RADIO · INGENIERO IA', engineerName, 'TRANSMITIDO', null, hideDelayMs);
+          }
+        }, estimatedMs);
+      }
+    }
+
+    function connectWS() {
+      const proto = location.protocol === 'https:' ? 'wss' : 'ws';
+      ws = new WebSocket(`${proto}://${location.host}`);
+
+      ws.onmessage = (ev) => {
+        const msg = JSON.parse(ev.data);
+        switch (msg.type) {
+          case 'init':
+            if (msg.aiStatus?.engineerName) {
+              engineerName = msg.aiStatus.engineerName.toUpperCase();
+              speakerNameEl.textContent = engineerName;
+              avatarLetter.textContent = engineerName[0].toUpperCase();
+            }
+            updateRaceMeta(msg.state);
+            break;
+
+          case 'telemetry':
+            updateRaceMeta(msg.state);
+            break;
+
+          case 'ai_status':
+            if (msg.status?.engineerName) {
+              engineerName = msg.status.engineerName.toUpperCase();
+            }
+            if (msg.status?.isSpeaking) {
+              speakingRole = 'engineer';
+              energyLevel = 0.85;
+              showHud('engineer', 'TEAM RADIO · INGENIERO IA', engineerName, 'HABLANDO', null, 0);
+            }
+            break;
+
+          case 'speaking_state':
+            if (msg.role === 'engineer') {
+              if (msg.active) {
+                speakingRole = 'engineer';
+                energyLevel = Math.max(0.45, msg.level || 0.8);
+                if (speakFallbackTimer) clearTimeout(speakFallbackTimer);
+                showHud('engineer', 'TEAM RADIO · INGENIERO IA', engineerName, 'HABLANDO', null, 0);
+              } else {
+                speakingRole = null;
+                energyLevel = 0;
+                if (speakFallbackTimer) clearTimeout(speakFallbackTimer);
+                showHud('idle', 'TEAM RADIO · INGENIERO IA', engineerName, 'LISTO', null, hideDelayMs);
+              }
+            } else if (msg.role === 'driver') {
+              if (msg.active && speakingRole !== 'engineer') {
+                speakingRole = 'driver';
+                energyLevel = Math.max(0.4, msg.level || 0.75);
+                showHud('driver', 'TEAM RADIO · PILOTO', 'PILOTO', 'HABLANDO', null, 0);
+              } else if (!msg.active && speakingRole === 'driver') {
+                speakingRole = null;
+                energyLevel = 0;
+                showHud('idle', 'TEAM RADIO · IA', engineerName, 'PROCESANDO', null, hideDelayMs);
+              }
+            }
+            break;
+
+          case 'audio_out':
+            speakingRole = 'engineer';
+            energyLevel = 0.9;
+            showHud('engineer', 'TEAM RADIO · INGENIERO IA', engineerName, 'HABLANDO', null, 0);
+            break;
+
+          case 'tts_speak': {
+            const estMs = Math.min(12000, Math.max(2400, (msg.text || '').length * 68));
+            triggerEngineerSpeech(msg.text || '', estMs);
+            break;
+          }
+
+          case 'transcript_delta':
+            if (msg.role === 'driver') {
+              speakingRole = 'driver';
+              energyLevel = 0.7;
+              showHud('driver', 'TEAM RADIO · PILOTO', 'PILOTO', 'HABLANDO', escapeHtml(msg.text), 0);
+            } else {
+              speakingRole = 'engineer';
+              energyLevel = 0.85;
+              showHud('engineer', 'TEAM RADIO · INGENIERO IA', engineerName, 'HABLANDO', escapeHtml(msg.text), 0);
+            }
+            break;
+
+          case 'transcript_final':
+            if (msg.role === 'driver') {
+              speakingRole = null;
+              energyLevel = 0;
+              showHud('driver', 'TEAM RADIO · PILOTO', 'PILOTO', 'ENVIADO', `"${escapeHtml(msg.text)}"`, hideDelayMs);
+            } else {
+              const estMs = Math.min(10000, Math.max(2800, (msg.text || '').length * 62));
+              triggerEngineerSpeech(msg.text || '', estMs);
+            }
+            break;
+
+          case 'proactive_alert':
+            speakingRole = 'alert';
+            energyLevel = 0.75;
+            showHud(
+              'alert',
+              `ALERTA MURO · ${(msg.alert?.category || 'PISTA').toUpperCase()}`,
+              engineerName,
+              'ALERTA',
+              escapeHtml(msg.alert?.summary || ''),
+              hideDelayMs + 1500
+            );
+            setTimeout(() => {
+              if (speakingRole === 'alert') {
+                speakingRole = null;
+                energyLevel = 0;
+              }
+            }, 3200);
+            break;
+
+          case 'turn_complete':
+          case 'audio_interrupt':
+            if (speakingRole === 'engineer' && !speakFallbackTimer) {
+              speakingRole = null;
+              energyLevel = 0;
+              showHud('idle', 'TEAM RADIO · INGENIERO IA', engineerName, 'LISTO', null, hideDelayMs);
+            }
+            break;
+
+          case 'overlay_test':
+            triggerEngineerSpeech(
+              'Copiado, prueba de radio en vivo para el stream. Neumáticos en ventana óptima, empuja esta vuelta.',
+              4600
+            );
+            break;
+
+          default:
+            break;
+        }
+      };
+
+      ws.onclose = () => setTimeout(connectWS, 1500);
+    }
+
+    function updateRaceMeta(state) {
+      if (!state || !state.connected) {
+        raceMetaPill.textContent = 'PIT WALL';
+        return;
+      }
+      const pos = state.driver?.position ? `P${state.driver.position}` : 'P--';
+      const lap = state.driver?.currentLap ? `V${state.driver.currentLap}` : 'V--';
+      raceMetaPill.textContent = `${pos} · ${lap}`;
+    }
+
+    // Smooth 60fps F1 TV equalizer bar animation
+    let tick = 0;
+    function animateEq() {
+      tick += 0.22;
+      const active = speakingRole !== null;
+      const maxH = compact ? 22 : 28;
+      for (let i = 0; i < BAR_COUNT; i++) {
+        const centerWeight = Math.sin((i / (BAR_COUNT - 1)) * Math.PI);
+        let h = 4;
+        if (active) {
+          const wave =
+            Math.abs(Math.sin(tick + i * 0.55)) * 0.65 +
+            Math.abs(Math.cos(tick * 1.45 - i * 0.35)) * 0.35;
+          h = Math.max(4, Math.round(4 + wave * maxH * (0.35 + 0.65 * centerWeight) * Math.max(0.5, energyLevel)));
+        }
+        bars[i].style.height = `${h}px`;
+      }
+      requestAnimationFrame(animateEq);
+    }
+
+    animateEq();
+    connectWS();
+  </script>
+</body>
+</html>

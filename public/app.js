@@ -36,6 +36,11 @@ const audioEngine = new TeamRadioAudioEngine({
       ws.send(JSON.stringify({ type: 'driver_text', text: spokenText }));
     }
   },
+  onSpeakingState: (role, active, level) => {
+    if (ws?.readyState === 1) {
+      ws.send(JSON.stringify({ type: 'speaking_state', role, active, level }));
+    }
+  },
   onLevel: (who, level) => {
     if (who === 'driver') driverLevel = level;
     else engineerLevel = level;
@@ -432,6 +437,52 @@ function closeModal(id) { $(id).classList.add('hidden'); }
 
 $('settingsBtn').addEventListener('click', () => openModal('settingsModal'));
 $('guideBtn').addEventListener('click', () => openModal('guideModal'));
+$('overlayBtn')?.addEventListener('click', () => {
+  const origin = location.origin;
+  if ($('obsAutoUrl')) $('obsAutoUrl').value = `${origin}/overlay.html`;
+  if ($('obsAlwaysUrl')) $('obsAlwaysUrl').value = `${origin}/overlay.html?always=1`;
+  openModal('overlayModal');
+});
+
+document.querySelectorAll('[data-copy]').forEach((btn) => {
+  btn.addEventListener('click', async () => {
+    const input = $(btn.dataset.copy);
+    if (!input) return;
+    try {
+      await navigator.clipboard.writeText(input.value);
+      const orig = btn.textContent;
+      btn.textContent = '¡Copiado!';
+      setTimeout(() => { btn.textContent = orig; }, 1400);
+    } catch {
+      input.select();
+    }
+  });
+});
+
+$('testOverlayBtn')?.addEventListener('click', () => {
+  if (ws?.readyState === 1) {
+    ws.send(JSON.stringify({ type: 'overlay_test' }));
+    addMessage('system', 'OVERLAY', 'Animación de prueba enviada al Overlay de OBS / Juego.');
+  }
+});
+
+$('launchFloatingOverlayBtn')?.addEventListener('click', async () => {
+  const btn = $('launchFloatingOverlayBtn');
+  btn.disabled = true;
+  btn.textContent = 'Abriendo ventana flotante...';
+  try {
+    const res = await fetch('/api/launch-overlay', { method: 'POST' });
+    const data = await res.json();
+    if (!data.ok) throw new Error(data.error || 'No se pudo abrir');
+    addMessage('system', 'OVERLAY', 'Ventana flotante fijada siempre encima (TopMost). Pon F1 25 en "Ventana sin bordes".');
+  } catch (err) {
+    addMessage('alert', 'OVERLAY', err.message);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Abrir Ventana Flotante sobre F1 25';
+  }
+});
+
 document.querySelectorAll('[data-close]').forEach((el) => {
   el.addEventListener('click', () => closeModal(el.dataset.close));
 });
