@@ -22,7 +22,6 @@ dotenv.config({ path: ENV_PATH });
 
 const HTTP_PORT = Number(process.env.PORT || 3000);
 const UDP_PORT = Number(process.env.UDP_PORT || 20779);
-const EXTRA_UDP_PORTS = UDP_PORT === 20777 ? [] : [20777];
 
 let runtimeConfig = {
   apiKey: process.env.GEMINI_API_KEY || '',
@@ -68,62 +67,36 @@ function saveEnvConfig(cfg) {
   fs.writeFileSync(ENV_PATH, lines.join('\n') + '\n', 'utf8');
 }
 
-// ---- UDP Listeners for EA Sports F1 25 (primary port + shared 20777 broadcast fallback) ----
-const udpSockets = [];
-const activeUdpPorts = [];
+// ---- UDP Listener for EA Sports F1 25 (primary port only — e.g. 20779 forwarded from SimHub) ----
 let udpListening = false;
-const recentPacketKeys = new Map(); // deduplicate if packets arrive on both 20777 & 20779
+const udpSocket = dgram.createSocket('udp4');
 
-function handleIncomingUdp(msg, port) {
+udpSocket.on('message', (msg) => {
   if (simulator.running) {
     simulator.stop();
-    broadcast({ type: 'log', level: 'info', message: `Telemetría real de F1 25 detectada en UDP :${port}; modo simulador desactivado.` });
+    broadcast({ type: 'log', level: 'info', message: `Telemetría real de F1 25 detectada en UDP :${UDP_PORT}; modo simulador desactivado.` });
   }
   try {
     const parsed = parsePacket(msg);
-    if (!parsed) return;
-    if (parsed.data?.header) {
-      const h = parsed.data.header;
-      const key = `${h.packetId}:${h.overallFrameIdentifier}`;
-      const now = Date.now();
-      if (recentPacketKeys.has(key) && now - recentPacketKeys.get(key) < 500) {
-        return; // duplicate from secondary port
-      }
-      recentPacketKeys.set(key, now);
-      if (recentPacketKeys.size > 400) {
-        recentPacketKeys.clear();
-      }
+    if (parsed) {
+      raceState.ingestPacket(parsed, 'udp');
     }
-    raceState.ingestPacket(parsed, 'udp');
   } catch {
-    // Ignore malformed non-F1 packets on shared port
+    // Ignore malformed non-F1 packets
   }
-}
+});
 
-function bindUdpPort(port, isPrimary) {
-  const sock = dgram.createSocket({ type: 'udp4', reuseAddr: true });
-  sock.on('message', (msg) => handleIncomingUdp(msg, port));
-  sock.on('listening', () => {
-    udpListening = true;
-    activeUdpPorts.push(port);
-    const addr = sock.address();
-    console.log(`[UDP] Escuchando telemetría de F1 25 en ${addr.address}:${addr.port}${isPrimary ? ' (principal)' : ' (compartido/broadcast)'}`);
-  });
-  sock.on('error', (err) => {
-    if (isPrimary) {
-      console.error(`[UDP] Error en puerto principal ${port}: ${err.message}`);
-    } else {
-      console.log(`[UDP] Puerto compartido ${port} reservado por otra app (${err.code}); usando puerto principal ${UDP_PORT}.`);
-    }
-  });
-  sock.bind(port);
-  udpSockets.push(sock);
-}
+udpSocket.on('listening', () => {
+  udpListening = true;
+  const addr = udpSocket.address();
+  console.log(`[UDP] Escuchando telemetría de F1 25 en ${addr.address}:${addr.port}`);
+});
 
-bindUdpPort(UDP_PORT, true);
-for (const p of EXTRA_UDP_PORTS) {
-  bindUdpPort(p, false);
-}
+udpSocket.on('error', (err) => {
+  console.error(`[UDP] Error en puerto ${UDP_PORT}: ${err.message}`);
+});
+
+udpSocket.bind(UDP_PORT);
 
 // ---- HTTP Static + Config API Server ----
 const MIME_TYPES = {

@@ -10,7 +10,7 @@ Ingeniero de carrera en tiempo real en español (estilo GP / Bono) para **EA Spo
 
 ## Características principales
 - **Telemetría UDP oficial en vivo** (`src/f1/parser.js`): velocidad, marcha, RPM, pedales, DRS, desgaste/temperaturas/blisters de los 4 neumáticos, frenos, combustible, ERS, daños aerodinámicos y mecánicos, Safety Car / VSC, radar climático y ventana de boxes.
-- **Compatible con SimHub y volantes (MOZA, etc.)**: escucha en puerto principal `20779` (para *UDP Forwarding* desde SimHub) y en `20777` compartido (`reuseAddr`).
+- **Compatible con SimHub y volantes (MOZA, etc.)**: escucha únicamente en el puerto principal `20779` (para *UDP Forwarding* desde SimHub), dejando libre el `20777` para SimHub/MOZA.
 - **Estudio Pre-Carrera vs F1 Real** (`src/f1/circuits.js`): 27 circuitos con referencias reales de Pole, ritmo de carrera, splits S1/S2/S3, velocidad punta, pérdida en boxes (verde vs SC) y comparación en tiempo real.
 - **Motor Dual de Radio IA (Ahorro de Tokens)**:
   - **Modo ECO (`gemini-3.5-flash-lite` + voz local)**: reconocimiento de voz del navegador (0 tokens en silencio) y ~15x–25x más duración de cuota por carrera.
