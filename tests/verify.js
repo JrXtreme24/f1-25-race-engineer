@@ -17,6 +17,7 @@ console.log(`   OK: ${circuits.length} circuits loaded with real F1 benchmarks.`
 console.log('2) Testing Simulator -> Binary Parser -> RaceStateManager + Reality Comparator...');
 const state = new RaceStateManager();
 state.alertMinPriority = 'medium';
+state.globalAlertCooldownMs = 0; // allow rapid-fire trigger testing in unit suite
 const alerts = [];
 state.on('proactive_alert', (a) => alerts.push(a));
 
@@ -127,6 +128,7 @@ console.log('6) Testing Driver Coaching Alerts (ERS, sectors, braking, clean lap
 {
   const coach = new RaceStateManager();
   coach.alertMinPriority = 'medium';
+  coach.globalAlertCooldownMs = 0; // allow rapid-fire trigger testing in unit suite
   const coachAlerts = [];
   coach.on('proactive_alert', (a) => coachAlerts.push(a));
   const lapPkt = (lap) => ({ type: 'lapData', data: { header: { packetFormat: 2025, playerCarIndex: 0, sessionUID: 4242 }, lapData: [{ carIndex: 0, penalties: 0, cornerCuttingWarnings: 0, carPosition: 1, numPitStops: 0, ...lap }] } });
@@ -154,6 +156,72 @@ console.log('6) Testing Driver Coaching Alerts (ERS, sectors, braking, clean lap
   }
   assert.ok(coachAlerts.some((a) => a.category === 'coaching_braking'), 'Late-braking coaching must fire');
   console.log(`   OK: coaching alerts fired (${coachAlerts.map((a) => a.category).join(', ')}).`);
+}
+
+console.log('7) Testing Time Trial (Contrarreloj) vs Grand Prix Detection & Global Anti-Spam Cooldown...');
+{
+  const tt = new RaceStateManager();
+  const ttAlerts = [];
+  tt.on('proactive_alert', (a) => ttAlerts.push(a));
+  // Simulate Time Trial session (sessionType = 18, totalLaps = 0)
+  tt.ingestPacket({
+    type: 'session',
+    data: {
+      header: { packetFormat: 2026, playerCarIndex: 0, sessionUID: 7777 },
+      trackId: 11, sessionType: 18, weather: 0, trackTemperature: 30, airTemperature: 22,
+      totalLaps: 0, trackLength: 5793, sessionTimeLeft: 0, pitSpeedLimit: 80,
+      safetyCarStatus: 0, gamePaused: false, weatherForecastSamples: [],
+      pitStopWindowIdealLap: 0, pitStopWindowLatestLap: 0, pitStopRejoinPosition: 0,
+    },
+  });
+  assert.equal(tt.session.sessionMode, 'time_trial');
+  assert.ok(tt.getCompactContextSummary().includes('CONTRARRELOJ'), 'Compact summary must label CONTRARRELOJ');
+  assert.equal(tt.getToolRaceTelemetry().esContrarreloj, true);
+  // ERS pinned 100% in Time Trial must NOT fire race ERS alert
+  const lapTT = { type: 'lapData', data: { header: { packetFormat: 2026, playerCarIndex: 0, sessionUID: 7777 }, lapData: [{ carIndex: 0, currentLapNum: 2, lastLapTimeInMS: 80500, sector1TimeMS: 27000, sector2TimeMS: 28000, carPosition: 1, penalties: 0, cornerCuttingWarnings: 0, numPitStops: 0, safetyCarDelta: 0, deltaToCarInFrontMS: 0, deltaToRaceLeaderMS: 0 }] } };
+  const statusTT = { type: 'carStatus', data: { header: { packetFormat: 2026, playerCarIndex: 0, sessionUID: 7777 }, carStatusData: [{ carIndex: 0, fuelRemainingLaps: -2, fuelInTank: 5, ersStoreEnergy: 4_000_000, ersDeployedThisLap: 0, ersDeployMode: 2, visualTyreCompound: 16, actualTyreCompound: 16, tyresAgeLaps: 0, vehicleFiaFlags: 0, frontBrakeBias: 55, fuelMix: 1 }] } };
+  tt.ingestPacket(lapTT);
+  tt.ingestPacket(statusTT);
+  lapTT.data.lapData[0].currentLapNum = 3;
+  tt.ingestPacket(lapTT);
+  tt.ingestPacket(statusTT);
+  assert.ok(!ttAlerts.some((a) => a.category === 'coaching_ers' || a.category === 'fuel'), 'No race-only ERS/fuel alerts in Time Trial');
+
+  // Legacy Time Trial code 13 with totalLaps=0, sessionTimeLeft=0 must also be recognized
+  tt.ingestPacket({
+    type: 'session',
+    data: {
+      header: { packetFormat: 2025, playerCarIndex: 0, sessionUID: 7778 },
+      trackId: 11, sessionType: 13, weather: 0, trackTemperature: 30, airTemperature: 22,
+      totalLaps: 0, trackLength: 5793, sessionTimeLeft: 0, pitSpeedLimit: 80,
+      safetyCarStatus: 0, gamePaused: false, weatherForecastSamples: [],
+      pitStopWindowIdealLap: 0, pitStopWindowLatestLap: 0, pitStopRejoinPosition: 0,
+    },
+  });
+  assert.equal(tt.session.sessionMode, 'time_trial');
+
+  // Grand Prix race session (sessionType = 15) must be recognized as 'race'
+  tt.ingestPacket({
+    type: 'session',
+    data: {
+      header: { packetFormat: 2026, playerCarIndex: 0, sessionUID: 7779 },
+      trackId: 14, sessionType: 15, weather: 0, trackTemperature: 32, airTemperature: 25,
+      totalLaps: 15, trackLength: 5280, sessionTimeLeft: 3000, pitSpeedLimit: 80,
+      safetyCarStatus: 0, gamePaused: false, weatherForecastSamples: [],
+      pitStopWindowIdealLap: 8, pitStopWindowLatestLap: 12, pitStopRejoinPosition: 5,
+    },
+  });
+  assert.equal(tt.session.sessionMode, 'race');
+  assert.ok(tt.getCompactContextSummary().includes('Grand Prix'), 'Compact summary must label Grand Prix');
+
+  // Global cooldown blocks back-to-back non-critical alerts
+  const firstAllowed = tt._canAlert('test_a', 60000, 'high');
+  const secondBlocked = tt._canAlert('test_b', 60000, 'high');
+  const critAllowed = tt._canAlert('test_crit', 60000, 'critical');
+  assert.equal(firstAllowed, true);
+  assert.equal(secondBlocked, false, 'Second non-critical alert within 45s must be suppressed');
+  assert.equal(critAllowed, true, 'Critical emergency alert must bypass global cooldown');
+  console.log('   OK: Contrarreloj (18/13) vs Grand Prix (15) detection & 45s anti-spam cooldown verified.');
 }
 
 console.log('\nALL VERIFICATION TESTS PASSED!');

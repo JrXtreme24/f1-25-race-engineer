@@ -61,6 +61,8 @@ export class RaceStateManager extends EventEmitter {
       trackName: 'Esperando telemetría de F1 25...',
       sessionType: 0,
       sessionTypeName: 'Sin sesión',
+      sessionMode: 'unknown', // 'time_trial' | 'practice' | 'qualifying' | 'race' | 'unknown'
+      sessionModeLabel: 'Sin sesión',
       weather: 0,
       weatherName: 'Despejado',
       trackTemp: 0,
@@ -118,6 +120,8 @@ export class RaceStateManager extends EventEmitter {
       tyreWearLevel: 0,
     };
     this.alertCooldowns = new Map();
+    this.lastGlobalAlertAt = 0;
+    this.globalAlertCooldownMs = 45000; // minimum 45s between non-critical proactive radio alerts
     this.proactiveEnabled = true;
     this.alertMinPriority = 'high'; // 'medium' | 'high' | 'critical' (default 'high' saves tokens!)
   }
@@ -186,14 +190,52 @@ export class RaceStateManager extends EventEmitter {
     return (rank[priority] || 1) >= (rank[this.alertMinPriority] || 2);
   }
 
-  _canAlert(key, cooldownMs = 40000) {
+  _canAlert(key, cooldownMs = 60000, priority = 'high') {
     if (!this.proactiveEnabled) return false;
     if (this.session.gamePaused) return false;
     const now = Date.now();
+    // Global anti-spam cooldown (only critical emergencies like SC/damage/red flag can bypass)
+    if (priority !== 'critical' && this.lastGlobalAlertAt > 0 && now - this.lastGlobalAlertAt < this.globalAlertCooldownMs) {
+      return false;
+    }
     const last = this.alertCooldowns.get(key) || 0;
     if (now - last < cooldownMs) return false;
     this.alertCooldowns.set(key, now);
+    this.lastGlobalAlertAt = now;
     return true;
+  }
+
+  _classifySessionMode(sessionType, totalLaps, sessionTimeLeft) {
+    // EA Sports F1 25 / 2026: 18 = Time Trial, 15-17 = Race/Sprint, 5-14 = Quali/Shootout, 1-4 = Practice
+    // Legacy/alternate builds may also report 13 for Time Trial with totalLaps=0 and sessionTimeLeft=0
+    if (
+      sessionType === 18 ||
+      (sessionType === 13 && totalLaps === 0 && sessionTimeLeft === 0) ||
+      (sessionType > 0 && sessionType < 15 && totalLaps === 0 && sessionTimeLeft === 0 && this.participants.size <= 2)
+    ) {
+      return { mode: 'time_trial', label: 'Contrarreloj (Cronometradas)' };
+    }
+    if (sessionType >= 15 && sessionType <= 17) {
+      return { mode: 'race', label: sessionType === 16 ? 'Carrera Sprint' : 'Grand Prix (Carrera)' };
+    }
+    if (sessionType >= 5 && sessionType <= 14) {
+      return { mode: 'qualifying', label: 'Clasificación' };
+    }
+    if (sessionType >= 1 && sessionType <= 4) {
+      return { mode: 'practice', label: 'Prácticas Libres' };
+    }
+    if (totalLaps > 1) {
+      return { mode: 'race', label: 'Grand Prix (Carrera)' };
+    }
+    return { mode: 'unknown', label: 'Sin sesión' };
+  }
+
+  isTimeTrial() {
+    return this.session.sessionMode === 'time_trial';
+  }
+
+  isRaceMode() {
+    return this.session.sessionMode === 'race';
   }
 
   _emitProactive(priority, category, summary, data = {}) {
@@ -215,11 +257,19 @@ export class RaceStateManager extends EventEmitter {
       this.studiedTrackId = d.trackId;
     }
 
+    const classified = this._classifySessionMode(d.sessionType, d.totalLaps, d.sessionTimeLeft);
+    const resolvedTypeName =
+      classified.mode === 'time_trial'
+        ? 'Contrarreloj (Cronometradas)'
+        : SESSION_TYPES[d.sessionType] || classified.label;
+
     this.session = {
       trackId: d.trackId,
       trackName: TRACK_NAMES[d.trackId] || `Circuito #${d.trackId}`,
       sessionType: d.sessionType,
-      sessionTypeName: SESSION_TYPES[d.sessionType] || 'Sesión',
+      sessionTypeName: resolvedTypeName,
+      sessionMode: classified.mode,
+      sessionModeLabel: classified.label,
       weather: d.weather,
       weatherName: WEATHER_LABELS[d.weather] || 'Desconocido',
       trackTemp: d.trackTemperature,
@@ -257,31 +307,31 @@ export class RaceStateManager extends EventEmitter {
     const circuit = getCircuitProfile(d.trackId);
     const scPitHint = circuit ? ` Pérdida en boxes bajo SC ~${circuit.pitLossScSec}s (vs ${circuit.pitLossGreenSec}s en verde).` : '';
 
-    // Safety Car transition alerts
-    if (prevSC !== d.safetyCarStatus) {
-      if (d.safetyCarStatus === 1 && this._canAlert('sc_full', 15000)) {
+    // Safety Car transition alerts (Race / Grand Prix only)
+    if (this.isRaceMode() && prevSC !== d.safetyCarStatus) {
+      if (d.safetyCarStatus === 1 && this._canAlert('sc_full', 15000, 'critical')) {
         this._emitProactive(
           'critical',
           'safety_car',
           `¡SAFETY CAR EN PISTA! Mantén delta positivo.${scPitHint} Evalúa entrar a boxes.`
         );
-      } else if (d.safetyCarStatus === 2 && this._canAlert('sc_vsc', 15000)) {
+      } else if (d.safetyCarStatus === 2 && this._canAlert('sc_vsc', 15000, 'critical')) {
         this._emitProactive(
           'critical',
           'vsc',
           `¡VIRTUAL SAFETY CAR! Respeta delta positivo.${scPitHint}`
         );
-      } else if ((prevSC === 1 || prevSC === 2) && d.safetyCarStatus === 0 && this._canAlert('sc_end', 15000)) {
+      } else if ((prevSC === 1 || prevSC === 2) && d.safetyCarStatus === 0 && this._canAlert('sc_end', 15000, 'high')) {
         this._emitProactive('high', 'green_flag', 'Bandera verde, Safety Car fuera. ¡Ritmo de carrera!');
       }
     }
 
-    // Upcoming rain alert
+    // Upcoming rain alert (not in Time Trial)
     const nearRain = this.session.weatherForecast.find(
       (f) => f.timeOffsetMin > 0 && f.timeOffsetMin <= 15 && f.rainPercentage >= 45
     );
-    if (nearRain && d.weather < 3 && Math.abs(nearRain.rainPercentage - this.prevState.weatherAlertRainPct) >= 20) {
-      if (this._canAlert('weather_rain', 75000)) {
+    if (!this.isTimeTrial() && nearRain && d.weather < 3 && Math.abs(nearRain.rainPercentage - this.prevState.weatherAlertRainPct) >= 20) {
+      if (this._canAlert('weather_rain', 90000, 'high')) {
         this.prevState.weatherAlertRainPct = nearRain.rainPercentage;
         this._emitProactive(
           'high',
@@ -348,14 +398,15 @@ export class RaceStateManager extends EventEmitter {
         this.bestLapMs = player.lastLapTimeInMS;
       }
 
-      // Check Pit Stop Window opening
+      // Check Pit Stop Window opening (Race / Grand Prix only)
       const ideal = this.session.pitStopWindowIdealLap;
       if (
+        this.isRaceMode() &&
         ideal > 0 &&
         player.currentLapNum >= ideal &&
         player.numPitStops === 0 &&
         !this.prevState.pitWindowNotified &&
-        this._canAlert('pit_window', 90000)
+        this._canAlert('pit_window', 90000, 'high')
       ) {
         this.prevState.pitWindowNotified = true;
         this._emitProactive(
@@ -365,12 +416,13 @@ export class RaceStateManager extends EventEmitter {
         );
       }
 
-      // Check Final Lap
+      // Check Final Lap (Race / Grand Prix only)
       if (
+        this.isRaceMode() &&
         this.session.totalLaps > 2 &&
         player.currentLapNum === this.session.totalLaps &&
         !this.prevState.finalLapNotified &&
-        this._canAlert('final_lap', 120000)
+        this._canAlert('final_lap', 120000, 'high')
       ) {
         this.prevState.finalLapNotified = true;
         this._emitProactive(
@@ -384,15 +436,15 @@ export class RaceStateManager extends EventEmitter {
       this.lastRecordedLap = player.currentLapNum;
     }
 
-    // Penalties & Track limits
-    if (player.penalties > this.prevState.penalties && this._canAlert('penalty', 15000)) {
+    // Penalties & Track limits (Race / Grand Prix only)
+    if (this.isRaceMode() && player.penalties > this.prevState.penalties && this._canAlert('penalty', 30000, 'high')) {
       const added = player.penalties - this.prevState.penalties;
       this._emitProactive('high', 'penalty', `Penalización: +${added}s (total ${player.penalties}s).`);
     }
     this.prevState.penalties = player.penalties;
 
-    if (player.cornerCuttingWarnings > this.prevState.warnings && player.cornerCuttingWarnings >= 2) {
-      if (this._canAlert('track_limits', 40000)) {
+    if (this.isRaceMode() && player.cornerCuttingWarnings > this.prevState.warnings && player.cornerCuttingWarnings >= 2) {
+      if (this._canAlert('track_limits', 60000, 'medium')) {
         this._emitProactive(
           'medium',
           'track_limits',
@@ -417,7 +469,7 @@ export class RaceStateManager extends EventEmitter {
       if (wasInvalid) this.invalidLapCount += 1;
       if (isBigError) this.bigErrorLapCount += 1;
       this.cleanLapStreak = 0;
-      if (this._canAlert('coach_clean_laps', 60000)) {
+      if (this._canAlert('coach_clean_laps', 120000, 'high')) {
         const reason = wasInvalid
           ? 'Vuelta invalidada por límites de pista'
           : `Error grande: +${((lapMs - this.bestLapMs) / 1000).toFixed(1)}s contra tu mejor vuelta`;
@@ -433,7 +485,7 @@ export class RaceStateManager extends EventEmitter {
     if (this.bestSectorMs.every((v) => v > 0) && sectors.every((v) => v > 0)) {
       const deltas = sectors.map((v, i) => (v - this.bestSectorMs[i]) / 1000);
       const worst = deltas.indexOf(Math.max(...deltas));
-      if (deltas[worst] >= 0.3 && this._canAlert('coach_sector', 60000)) {
+      if (deltas[worst] >= 0.3 && this._canAlert('coach_sector', 120000, 'high')) {
         const gains = deltas
           .map((d, i) => (d <= -0.05 ? `ganas ${Math.abs(d).toFixed(1)}s en sector ${i + 1}` : null))
           .filter(Boolean)
@@ -486,7 +538,7 @@ export class RaceStateManager extends EventEmitter {
       this.brakeEvent = null;
       if (minSpeed < 115) {
         this.slowCornerCountThisLap += 1;
-        if (this.slowCornerCountThisLap >= 2 && this._canAlert('coach_braking', 90000)) {
+        if (this.slowCornerCountThisLap >= 2 && this._canAlert('coach_braking', 180000, 'high')) {
           this._emitProactive('high', 'coaching_braking',
             `Estás frenando muy tarde en las curvas lentas: de ${startSpeed} bajas a ${minSpeed} km/h y aceleras tarde. Frena un poco antes, gira con el coche asentado y acelera temprano a la salida.`);
         }
@@ -507,32 +559,34 @@ export class RaceStateManager extends EventEmitter {
     // In EA Sports F1 25, m_fuelRemainingLaps is already the MFD fuel surplus/deficit (+/- laps to finish)
     const fuelDelta = playerStatus.fuelRemainingLaps;
 
-    // ERS never deployed: battery pinned near 100% lap after lap is free
-    // power thrown away, usually lost on the long straights.
-    const ersPercent = Math.min(100, Math.max(0, (playerStatus.ersStoreEnergy / MAX_ERS_JOULES) * 100));
-    const deployedPct = (playerStatus.ersDeployedThisLap / MAX_ERS_JOULES) * 100;
-    if (ersPercent >= 95 && deployedPct < 3 && playerStatus.ersDeployMode !== 3) {
-      if (this.ersFullSinceLap === null) this.ersFullSinceLap = playerLap.currentLapNum;
-      const fullForLaps = playerLap.currentLapNum - this.ersFullSinceLap;
-      if (fullForLaps >= 1 && this._canAlert('coach_ers_unused', 120000)) {
-        this._emitProactive('high', 'coaching_ers',
-          `Batería ERS al ${Math.round(ersPercent)}% sin usar desde hace ${fullForLaps + 1} vueltas: es potencia gratis tirada. Activa Overtake en las rectas largas y vacíala ahí.`);
+    // ERS never deployed & Low Fuel (Race / Grand Prix only — in Time Trial ERS & fuel are fixed/infinite!)
+    if (!this.isTimeTrial()) {
+      const ersPercent = Math.min(100, Math.max(0, (playerStatus.ersStoreEnergy / MAX_ERS_JOULES) * 100));
+      const deployedPct = (playerStatus.ersDeployedThisLap / MAX_ERS_JOULES) * 100;
+      if (ersPercent >= 95 && deployedPct < 3 && playerStatus.ersDeployMode !== 3) {
+        if (this.ersFullSinceLap === null) this.ersFullSinceLap = playerLap.currentLapNum;
+        const fullForLaps = playerLap.currentLapNum - this.ersFullSinceLap;
+        if (fullForLaps >= 1 && this._canAlert('coach_ers_unused', 180000, 'high')) {
+          this._emitProactive('high', 'coaching_ers',
+            `Batería ERS al ${Math.round(ersPercent)}% sin usar desde hace ${fullForLaps + 1} vueltas: es potencia gratis tirada. Activa Overtake en las rectas largas y vacíala ahí.`);
+        }
+      } else if (ersPercent < 90 || deployedPct >= 10) {
+        this.ersFullSinceLap = null;
       }
-    } else if (ersPercent < 90 || deployedPct >= 10) {
-      this.ersFullSinceLap = null;
-    }
 
-    if (
-      this.session.totalLaps > 3 &&
-      lapsRemaining > 1 &&
-      fuelDelta < -0.5 &&
-      this._canAlert('low_fuel', 90000)
-    ) {
-      this._emitProactive(
-        'high',
-        'fuel',
-        `Combustible bajo: déficit de ${Math.abs(fuelDelta).toFixed(2)} vueltas. Haz lift-and-coast al final de rectas.`
-      );
+      if (
+        this.isRaceMode() &&
+        this.session.totalLaps > 3 &&
+        lapsRemaining > 1 &&
+        fuelDelta < -0.5 &&
+        this._canAlert('low_fuel', 120000, 'high')
+      ) {
+        this._emitProactive(
+          'high',
+          'fuel',
+          `Combustible bajo: déficit de ${Math.abs(fuelDelta).toFixed(2)} vueltas. Haz lift-and-coast al final de rectas.`
+        );
+      }
     }
   }
 
@@ -549,7 +603,7 @@ export class RaceStateManager extends EventEmitter {
     const rwDiff = player.rearWingDamage - this.prevState.rearWing;
     const floorDiff = player.floorDamage - this.prevState.floor;
 
-    if ((flDiff >= 12 || frDiff >= 12 || rwDiff >= 12 || floorDiff >= 15) && this._canAlert('aero_damage', 20000)) {
+    if (!this.isTimeTrial() && (flDiff >= 12 || frDiff >= 12 || rwDiff >= 12 || floorDiff >= 15) && this._canAlert('aero_damage', 25000, 'critical')) {
       const parts = [];
       if (player.frontLeftWingDamage >= 12) parts.push(`alerón FL ${player.frontLeftWingDamage}%`);
       if (player.frontRightWingDamage >= 12) parts.push(`alerón FR ${player.frontRightWingDamage}%`);
@@ -564,10 +618,10 @@ export class RaceStateManager extends EventEmitter {
     this.prevState.floor = player.floorDamage;
 
     const maxWear = Math.max(...player.tyresWear);
-    if (maxWear >= 78 && this.prevState.tyreWearLevel < 78 && this._canAlert('tyre_wear_78', 60000)) {
+    if (this.isRaceMode() && maxWear >= 78 && this.prevState.tyreWearLevel < 78 && this._canAlert('tyre_wear_78', 60000, 'critical')) {
       this.prevState.tyreWearLevel = 78;
       this._emitProactive('critical', 'tyre_wear', `Desgaste crítico de gomas (${Math.round(maxWear)}%). Riesgo de pinchazo, entra a boxes.`);
-    } else if (maxWear >= 64 && this.prevState.tyreWearLevel < 64 && this._canAlert('tyre_wear_64', 75000)) {
+    } else if (this.isRaceMode() && maxWear >= 64 && this.prevState.tyreWearLevel < 64 && this._canAlert('tyre_wear_64', 90000, 'high')) {
       this.prevState.tyreWearLevel = 64;
       this._emitProactive('high', 'tyre_wear', `Desgaste alto (${Math.round(maxWear)}%). Prepara ventana de boxes.`);
     } else if (maxWear < 15) {
@@ -858,22 +912,31 @@ export class RaceStateManager extends EventEmitter {
         ? `Sin pista aún. Circuito estudiado: ${r.circuitName} (Pole F1 ${r.realPoleFormatted}, Ritmo ${r.realRacePaceFormatted}, Pit ${r.pitLossGreenSec}s/${r.pitLossScSec}s SC).`
         : 'Sin telemetría activa.';
     }
+    if (this.isTimeTrial()) {
+      const vsPole = r && r.bestDeltaVsRealPoleSec !== null
+        ? `vsPoleF1:${r.bestDeltaVsRealPoleSec >= 0 ? '+' : ''}${r.bestDeltaVsRealPoleSec}s`
+        : '';
+      return `MODO:CONTRARRELOJ (CRONOMETRADAS)|${s.session.trackName}|V${s.driver.currentLap}|Ult:${s.driver.lastLapFormatted}|Mejor:${s.driver.bestLapFormatted}(${vsPole})|Sin pits/fuel/desgaste/rivales`;
+    }
     const maxWear = Math.max(s.tyres.fl.wear, s.tyres.fr.wear, s.tyres.rl.wear, s.tyres.rr.wear);
     const ahead = s.rivals.ahead ? `Del:P${s.rivals.ahead.position} ${s.rivals.ahead.name}(-${s.rivals.ahead.gapSec}s,${s.rivals.ahead.tyreCode}${s.rivals.ahead.tyreAge}v)` : 'Líder';
     const behind = s.rivals.behind ? `Det:P${s.rivals.behind.position} ${s.rivals.behind.name}(+${s.rivals.behind.gapSec}s,${s.rivals.behind.tyreCode}${s.rivals.behind.tyreAge}v)` : '-';
     const vsReal = r && r.paceDeltaVsRealRaceSec !== null
       ? `vsF1Real:${r.paceDeltaVsRealRaceSec >= 0 ? '+' : ''}${r.paceDeltaVsRealRaceSec}s`
       : '';
-    return `${s.session.trackName}|P${s.driver.position}|V${s.driver.currentLap}/${s.driver.totalLaps}|Ult:${s.driver.lastLapFormatted}(${vsReal})|Goma:${s.tyres.compoundCode}${s.tyres.ageLaps}v(${Math.round(maxWear)}%,${r?.tyreWindowStatus || ''})|Fuel:${s.powertrain.fuelDeltaLaps >= 0 ? '+' : ''}${s.powertrain.fuelDeltaLaps}v|ERS:${s.powertrain.ersPercent}%|Clima:${s.session.weatherName}|SC:${s.session.safetyCarName}|${ahead}|${behind}|DmgFL/FR:${s.damage.frontLeftWing}/${s.damage.frontRightWing}%|Pen:${s.driver.penaltiesSec}s`;
+    return `MODO:${s.session.sessionModeLabel}|${s.session.trackName}|P${s.driver.position}|V${s.driver.currentLap}/${s.driver.totalLaps}|Ult:${s.driver.lastLapFormatted}(${vsReal})|Goma:${s.tyres.compoundCode}${s.tyres.ageLaps}v(${Math.round(maxWear)}%,${r?.tyreWindowStatus || ''})|Fuel:${s.powertrain.fuelDeltaLaps >= 0 ? '+' : ''}${s.powertrain.fuelDeltaLaps}v|ERS:${s.powertrain.ersPercent}%|Clima:${s.session.weatherName}|SC:${s.session.safetyCarName}|${ahead}|${behind}|DmgFL/FR:${s.damage.frontLeftWing}/${s.damage.frontRightWing}%|Pen:${s.driver.penaltiesSec}s`;
   }
 
   getToolRaceTelemetry() {
     const s = this.getSnapshot();
     return {
       ok: s.connected,
+      modoSesion: s.session.sessionModeLabel,
+      tipoSesion: s.session.sessionTypeName,
+      esContrarreloj: this.isTimeTrial(),
       pista: s.session.trackName,
       pos: s.driver.position,
-      vuelta: `${s.driver.currentLap}/${s.driver.totalLaps}`,
+      vuelta: s.driver.totalLaps ? `${s.driver.currentLap}/${s.driver.totalLaps}` : `V${s.driver.currentLap}`,
       ult: s.driver.lastLapFormatted,
       mejor: s.driver.bestLapFormatted,
       sc: s.session.safetyCarName,
@@ -881,8 +944,8 @@ export class RaceStateManager extends EventEmitter {
       ersPct: s.powertrain.ersPercent,
       penSeg: s.driver.penaltiesSec,
       avisos: s.driver.warnings,
-      delante: s.rivals.ahead ? `P${s.rivals.ahead.position} ${s.rivals.ahead.name} -${s.rivals.ahead.gapSec}s (${s.rivals.ahead.tyreCode}/${s.rivals.ahead.tyreAge}v)` : 'Líder',
-      detras: s.rivals.behind ? `P${s.rivals.behind.position} ${s.rivals.behind.name} +${s.rivals.behind.gapSec}s (${s.rivals.behind.tyreCode}/${s.rivals.behind.tyreAge}v)` : 'Nadie',
+      delante: this.isTimeTrial() ? 'N/A (Contrarreloj)' : (s.rivals.ahead ? `P${s.rivals.ahead.position} ${s.rivals.ahead.name} -${s.rivals.ahead.gapSec}s (${s.rivals.ahead.tyreCode}/${s.rivals.ahead.tyreAge}v)` : 'Líder'),
+      detras: this.isTimeTrial() ? 'N/A (Contrarreloj)' : (s.rivals.behind ? `P${s.rivals.behind.position} ${s.rivals.behind.name} +${s.rivals.behind.gapSec}s (${s.rivals.behind.tyreCode}/${s.rivals.behind.tyreAge}v)` : 'Nadie'),
     };
   }
 

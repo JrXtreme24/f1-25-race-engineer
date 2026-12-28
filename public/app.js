@@ -376,6 +376,13 @@ $('muteBtn').addEventListener('click', () => {
   }
 });
 
+$('stopVoiceBtn')?.addEventListener('click', () => {
+  audioEngine.interruptPlayback();
+  if (ws?.readyState === 1) {
+    ws.send(JSON.stringify({ type: 'speaking_state', role: 'engineer', active: false, level: 0 }));
+  }
+});
+
 $('vadSlider').addEventListener('input', (e) => {
   audioEngine.setVadThreshold(e.target.value);
 });
@@ -620,7 +627,10 @@ function renderTelemetry(s) {
   }
 
   $('circuitTitle').textContent = s.connected ? s.session.trackName : s.reality ? `Estudiando: ${s.reality.circuitName}` : s.session.trackName;
-  $('sessionSubtitle').textContent = `${s.session.sessionTypeName} · ${s.driver.team} · ${s.driver.name}`;
+  const modeDisplay = s.session.sessionModeLabel && s.session.sessionModeLabel !== 'Sin sesión'
+    ? s.session.sessionModeLabel
+    : s.session.sessionTypeName;
+  $('sessionSubtitle').textContent = `${modeDisplay} · ${s.driver.team} · ${s.driver.name}`;
 
   const banner = $('flagBanner');
   if (s.session.safetyCarStatus === 1 || s.session.safetyCarStatus === 2) {

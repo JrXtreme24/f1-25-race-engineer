@@ -49,11 +49,13 @@ export class TeamRadioAudioEngine {
     this.vadSpeaking = false;
     this.lastVoiceAt = 0;
 
-    // Eco mode browser SpeechRecognition + SpeechSynthesis
+    // Eco mode browser SpeechRecognition + SpeechSynthesis (with strict anti-echo loop guard!)
     this.ecoMode = true;
     this.recognition = null;
     this.ecoListening = false;
     this.isSpeakingTts = false;
+    this.echoGuardUntil = 0;
+    this.lastSpokenNorm = '';
     this.cachedSpanishVoice = null;
 
     this.radioFxEnabled = true;
@@ -175,7 +177,30 @@ export class TeamRadioAudioEngine {
     }
   }
 
-  // ---- ECO MODE: Free Browser SpeechRecognition (0 audio tokens!) + Spanish Neural TTS ----
+  // ---- ECO MODE: Free Browser SpeechRecognition (0 audio tokens!) + Anti-Echo Guard + Spanish TTS ----
+  _normalizeText(s) {
+    return String(s || '')
+      .toLowerCase()
+      .normalize('NFD')
+      .replace(/[\u0300-\u036f]/g, '')
+      .replace(/[^a-z0-9\s]/g, ' ')
+      .replace(/\s+/g, ' ')
+      .trim();
+  }
+
+  _isLikelySelfEcho(transcript) {
+    if (!this.lastSpokenNorm) return false;
+    const norm = this._normalizeText(transcript);
+    if (norm.length < 3) return true;
+    if (this.lastSpokenNorm.includes(norm) && norm.length >= 6) return true;
+    const words = norm.split(' ').filter((w) => w.length >= 4);
+    if (words.length >= 2) {
+      const hits = words.filter((w) => this.lastSpokenNorm.includes(w)).length;
+      if (hits / words.length >= 0.65) return true;
+    }
+    return false;
+  }
+
   startEcoVoiceRecognition() {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
@@ -191,12 +216,15 @@ export class TeamRadioAudioEngine {
 
     rec.onresult = (event) => {
       if (this.micMuted || this.isSpeakingTts) return;
+      if (Date.now() < this.echoGuardUntil) return;
       if (this.pttMode && !this.pttActive) return;
 
       for (let i = event.resultIndex; i < event.results.length; i++) {
         if (event.results[i].isFinal) {
           const text = event.results[i][0]?.transcript?.trim();
-          if (text && text.length >= 2 && this.onEcoTranscript) {
+          if (!text || text.length < 3) continue;
+          if (this._isLikelySelfEcho(text)) continue;
+          if (this.onEcoTranscript) {
             this.onEcoTranscript(text);
           }
         }
@@ -210,23 +238,28 @@ export class TeamRadioAudioEngine {
     };
 
     rec.onend = () => {
-      // Auto-restart while Eco radio stays connected
-      if (this.ecoListening) {
+      // Only auto-restart when Eco radio is active AND engineer is NOT speaking
+      if (this.ecoListening && !this.isSpeakingTts) {
+        const waitMs = Math.max(250, this.echoGuardUntil - Date.now());
         setTimeout(() => {
-          if (this.ecoListening && this.recognition) {
+          if (this.ecoListening && !this.isSpeakingTts && this.recognition) {
             try {
               this.recognition.start();
             } catch {
               // Ignore rapid restart race
             }
           }
-        }, 250);
+        }, waitMs);
       }
     };
 
     this.recognition = rec;
     this.ecoListening = true;
-    rec.start();
+    try {
+      rec.start();
+    } catch {
+      // Ignore already started
+    }
   }
 
   stopEcoVoiceRecognition() {
@@ -234,7 +267,7 @@ export class TeamRadioAudioEngine {
     if (this.recognition) {
       try {
         this.recognition.onend = null;
-        this.recognition.stop();
+        this.recognition.abort();
       } catch {
         // Ignore
       }
@@ -245,14 +278,45 @@ export class TeamRadioAudioEngine {
   speakEcoTts(text) {
     if (!('speechSynthesis' in window) || !text) return;
     try {
+      // Pause SpeechRecognition while engineer speaks so the mic NEVER hears its own TTS!
+      this.isSpeakingTts = true;
+      this.lastSpokenNorm = this._normalizeText(text);
+      if (this.recognition) {
+        try {
+          this.recognition.abort();
+        } catch {
+          // Ignore
+        }
+      }
+
       window.speechSynthesis.cancel();
       const utter = new SpeechSynthesisUtterance(text);
       utter.lang = 'es-ES';
-      utter.rate = 1.08; // crisp race engineer cadence
+      utter.rate = 1.08;
       utter.pitch = 0.95;
       utter.volume = Math.min(1, this.volume);
       const voice = this.cachedSpanishVoice || this._pickSpanishVoice();
       if (voice) utter.voice = voice;
+
+      const finishTts = (withBeep) => {
+        this.isSpeakingTts = false;
+        // 1.4s cooldown after TTS ends to ignore any buffered room/headset echo
+        this.echoGuardUntil = Date.now() + 1400;
+        if (withBeep) this.playRadioBeep('end');
+        if (this.onLevel) this.onLevel('engineer', 0);
+        if (this.onSpeakingState) this.onSpeakingState('engineer', false, 0);
+        if (this.ecoListening && this.recognition) {
+          setTimeout(() => {
+            if (this.ecoListening && !this.isSpeakingTts && this.recognition) {
+              try {
+                this.recognition.start();
+              } catch {
+                // Ignore
+              }
+            }
+          }, 1450);
+        }
+      };
 
       utter.onstart = () => {
         this.isSpeakingTts = true;
@@ -260,17 +324,8 @@ export class TeamRadioAudioEngine {
         if (this.onLevel) this.onLevel('engineer', 0.65);
         if (this.onSpeakingState) this.onSpeakingState('engineer', true, 0.85);
       };
-      utter.onend = () => {
-        this.isSpeakingTts = false;
-        this.playRadioBeep('end');
-        if (this.onLevel) this.onLevel('engineer', 0);
-        if (this.onSpeakingState) this.onSpeakingState('engineer', false, 0);
-      };
-      utter.onerror = () => {
-        this.isSpeakingTts = false;
-        if (this.onLevel) this.onLevel('engineer', 0);
-        if (this.onSpeakingState) this.onSpeakingState('engineer', false, 0);
-      };
+      utter.onend = () => finishTts(true);
+      utter.onerror = () => finishTts(false);
 
       window.speechSynthesis.speak(utter);
     } catch {

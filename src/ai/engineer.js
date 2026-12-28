@@ -48,7 +48,12 @@ REGLAS ESTRICTAS:
 - Usa jerga real de radio F1: "Copiado", "Box, box", "Delta positivo", "Lift and coast", "Ventana de undercut", "Aire limpio".
 - Usa SIEMPRE los datos reales de telemetría y compáralos con la referencia real de F1 cuando ayude al piloto (ritmo vs F1 real, sectores, temperatura óptima, pérdida en boxes). Nunca inventes cifras.
 - Ante [ALERTA], avisa directo al piloto sin mencionar etiquetas técnicas.
-- COACHING DE PILOTAJE: cuando la telemetría lo muestre, di dónde pierde tiempo (sector contra su mejor vuelta), si trae la batería ERS llena sin usar (Overtake en rectas largas), si frena tarde en curvas lentas (frenar antes, acelerar temprano) y si encadena vueltas invalidadas o con errores grandes (vueltas limpias seguidas antes de buscar el límite). Una sola idea por mensaje, concreta y accionable.
+- ADAPTA SIEMPRE TUS CONSEJOS AL MODO DE SESIÓN (dato MODO en telemetría):
+  * En CONTRARRELOJ (Cronometradas): NO existen paradas en boxes, desgaste, combustible, Safety Car ni rivales; el ERS es fijo. Enfócate SOLO en ritmo de vuelta rápida, sectores, frenadas, trazada y comparación contra la Pole real de F1.
+  * En CLASIFICACIÓN o LIBRES: enfócate en vuelta rápida, tráfico, temperatura óptima de gomas y límites de pista (no en estrategia de parada de carrera).
+  * En GRAND PRIX (Carrera / Sprint): modo ingeniero completo (ritmo, rivales, estrategia de boxes, desgaste, combustible, ERS, clima y Safety Car).
+- HABLA SOLO CUANDO TE HABLEN O ANTE UNA ALERTA REAL: nunca rellenes silencio ni sigas hablando si no te preguntaron.
+- COACHING DE PILOTAJE: cuando la telemetría lo muestre, di dónde pierde tiempo (sector contra su mejor vuelta), si trae la batería ERS llena sin usar (solo en Carrera/Grand Prix), si frena tarde en curvas lentas (frenar antes, acelerar temprano) y si encadena vueltas invalidadas o con errores grandes (vueltas limpias seguidas antes de buscar el límite). Una sola idea por mensaje, concreta y accionable.
 ${circuitBrief ? `\nESTUDIO DEL CIRCUITO ACTUAL:\n${circuitBrief}` : ''}`;
 }
 
@@ -75,6 +80,9 @@ export class RaceEngineerAI extends EventEmitter {
     // Short sliding history for Eco mode (max 6 messages = 3 exchanges -> minimal prompt tokens!)
     this.ecoHistory = [];
     this.ecoBusy = false;
+    this.connectedAt = 0;
+    this.lastProactiveAt = 0;
+    this.lastSpokenAt = 0;
 
     // Real-time token usage tracking
     this.tokenStats = {
@@ -154,18 +162,12 @@ export class RaceEngineerAI extends EventEmitter {
       this.ecoHistory = [];
       this.connected = true;
       this.connecting = false;
+      this.connectedAt = Date.now();
       this.emit('status', this.getStatus());
       this.emit('log', {
         level: 'info',
-        message: `Radio ECO conectada con ${this.config.engineerName} (${this.config.ecoModel} · ahorro extremo de tokens).`,
+        message: `Radio ECO conectada en silencio (${this.config.ecoModel}). Habla cuando necesites a ${this.config.engineerName} (0 tokens hasta que hables).`,
       });
-
-      // Quick, ultra-cheap radio check (~120 tokens) acknowledging studied circuit
-      const circuit = this.raceState.getSnapshot().reality;
-      const greetingPrompt = circuit
-        ? `Prueba de radio muy breve (1 frase): confirma que ya estudiaste ${circuit.circuitName} (ritmo real ${circuit.realRacePaceFormatted}, boxes ${circuit.pitLossGreenSec}s) y estás listo en el muro.`
-        : 'Prueba de radio muy breve (1 frase): confirma que estás listo en el muro.';
-      await this._ecoGenerate(greetingPrompt, false);
     } catch (err) {
       this.connected = false;
       this.connecting = false;
@@ -302,10 +304,11 @@ export class RaceEngineerAI extends EventEmitter {
           onopen: () => {
             this.connected = true;
             this.connecting = false;
+            this.connectedAt = Date.now();
             this.emit('status', this.getStatus());
             this.emit('log', {
               level: 'info',
-              message: `Radio LIVE conectada con ${this.config.engineerName} (${this.config.model} · compresión activa).`,
+              message: `Radio LIVE conectada en silencio con ${this.config.engineerName} (${this.config.model}). Habla cuando lo necesites.`,
             });
           },
           onmessage: (message) => {
@@ -340,22 +343,7 @@ export class RaceEngineerAI extends EventEmitter {
         },
       });
 
-      if (!this.resumptionHandle) {
-        const ctx = this.raceState.getCompactContextSummary();
-        this.session.sendClientContent({
-          turns: [
-            {
-              role: 'user',
-              parts: [
-                {
-                  text: `[SISTEMA] Radio conectada. ${ctx}. Confirma en 1 frase muy corta que ya estudiaste el circuito y estás listo.`,
-                },
-              ],
-            },
-          ],
-          turnComplete: true,
-        });
-      }
+      // Connect silently — do NOT trigger an unsolicited greeting on startup!
     } catch (err) {
       this.connected = false;
       this.connecting = false;
@@ -549,8 +537,14 @@ export class RaceEngineerAI extends EventEmitter {
 
   async sendProactiveAlert(alert) {
     if (!this.connected) return;
+    const now = Date.now();
+    // Grace period after connecting (12s) so activating the radio never triggers immediate chatter
+    if (alert.priority !== 'critical' && now - this.connectedAt < 12000) return;
+    // Server-side anti-spam guard: at least 35s between non-critical proactive voice alerts
+    if (alert.priority !== 'critical' && now - this.lastProactiveAt < 35000) return;
     if (this.isSpeaking && alert.priority !== 'critical') return;
 
+    this.lastProactiveAt = now;
     const prompt = `[ALERTA ${alert.priority.toUpperCase()}] ${alert.summary} Comunícalo ahora al piloto en 1 frase corta.`;
 
     if (this.config.radioEngine === 'eco') {
