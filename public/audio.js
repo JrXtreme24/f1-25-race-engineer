@@ -58,8 +58,8 @@ export class TeamRadioAudioEngine {
     this.lastSpokenNorm = '';
     this.cachedSpanishVoice = null;
 
-    this.radioFxEnabled = true;
-    this.volume = 0.95;
+    this.radioFxEnabled = false; // Default OFF: warm, clear natural voice without harsh tinny EQ
+    this.volume = 0.85;
 
     this.nextPlayTime = 0;
     this.activeSources = new Set();
@@ -75,10 +75,11 @@ export class TeamRadioAudioEngine {
   _pickSpanishVoice() {
     if (!('speechSynthesis' in window)) return null;
     const voices = window.speechSynthesis.getVoices() || [];
-    // Prefer natural Spanish male/neural voices in Edge/Chrome Windows
+    // Prefer natural FEMALE Spanish voices as offline fallback (avoid robotic male SAPI5 voices)
     const preferred =
-      voices.find((v) => /es[-_](ES|MX|US|419)/i.test(v.lang) && /alvaro|jorge|diego|raul|pablo|alonso|natural|online/i.test(v.name)) ||
-      voices.find((v) => /es[-_](ES|MX|US)/i.test(v.lang) && /microsoft|google/i.test(v.name)) ||
+      voices.find((v) => /es[-_](MX|ES|US|419|CO|AR)/i.test(v.lang) && /dalia|elvira|marina|salome|elena|paloma|natural|online/i.test(v.name)) ||
+      voices.find((v) => /es[-_](MX|ES|US|419)/i.test(v.lang) && /sabina|helena|laura|monica|paulina|google español/i.test(v.name)) ||
+      voices.find((v) => /^es/i.test(v.lang) && !/raul|pablo|jorge|diego/i.test(v.name)) ||
       voices.find((v) => /^es/i.test(v.lang));
     this.cachedSpanishVoice = preferred || null;
     return this.cachedSpanishVoice;
@@ -114,25 +115,26 @@ export class TeamRadioAudioEngine {
     this.outputGain = ctx.createGain();
     this.outputGain.gain.value = this.volume;
 
+    // Gentle, warm, low-fatigue radio filter (no harsh 1.6kHz screech)
     this.highpass = ctx.createBiquadFilter();
     this.highpass.type = 'highpass';
-    this.highpass.frequency.value = 280;
+    this.highpass.frequency.value = 160;
 
     this.lowpass = ctx.createBiquadFilter();
     this.lowpass.type = 'lowpass';
-    this.lowpass.frequency.value = 3400;
+    this.lowpass.frequency.value = 5800;
 
     this.presence = ctx.createBiquadFilter();
     this.presence.type = 'peaking';
-    this.presence.frequency.value = 1650;
-    this.presence.Q.value = 1.1;
-    this.presence.gain.value = 3.5;
+    this.presence.frequency.value = 2200;
+    this.presence.Q.value = 0.8;
+    this.presence.gain.value = 0.8;
 
     this.compressor = ctx.createDynamicsCompressor();
-    this.compressor.threshold.value = -20;
-    this.compressor.ratio.value = 5;
-    this.compressor.attack.value = 0.005;
-    this.compressor.release.value = 0.12;
+    this.compressor.threshold.value = -18;
+    this.compressor.ratio.value = 3;
+    this.compressor.attack.value = 0.008;
+    this.compressor.release.value = 0.14;
 
     this.highpass.connect(this.lowpass);
     this.lowpass.connect(this.presence);
@@ -141,7 +143,7 @@ export class TeamRadioAudioEngine {
     this.outputGain.connect(ctx.destination);
   }
 
-  // Synthesized classic F1 Team Radio "chirp" beep
+  // Soft, warm, ear-friendly F1 radio cue tone (replaces harsh high-pitched beep)
   async playRadioBeep(type = 'start') {
     if (!this.radioFxEnabled) return;
     try {
@@ -153,24 +155,24 @@ export class TeamRadioAudioEngine {
 
       osc.type = 'sine';
       if (type === 'start') {
-        osc.frequency.setValueAtTime(1180, now);
-        osc.frequency.setValueAtTime(1480, now + 0.045);
+        osc.frequency.setValueAtTime(520, now);
+        osc.frequency.exponentialRampToValueAtTime(660, now + 0.045);
         gain.gain.setValueAtTime(0.0001, now);
-        gain.gain.exponentialRampToValueAtTime(0.08 * this.volume, now + 0.01);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.095);
+        gain.gain.exponentialRampToValueAtTime(0.032 * this.volume, now + 0.012);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.085);
         osc.connect(gain);
         gain.connect(ctx.destination);
         osc.start(now);
-        osc.stop(now + 0.1);
+        osc.stop(now + 0.09);
       } else {
-        osc.frequency.setValueAtTime(940, now);
+        osc.frequency.setValueAtTime(480, now);
         gain.gain.setValueAtTime(0.0001, now);
-        gain.gain.exponentialRampToValueAtTime(0.055 * this.volume, now + 0.008);
-        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.075);
+        gain.gain.exponentialRampToValueAtTime(0.024 * this.volume, now + 0.01);
+        gain.gain.exponentialRampToValueAtTime(0.0001, now + 0.065);
         osc.connect(gain);
         gain.connect(ctx.destination);
         osc.start(now);
-        osc.stop(now + 0.08);
+        osc.stop(now + 0.07);
       }
     } catch {
       // Ignore autoplay errors before user gesture
@@ -272,6 +274,61 @@ export class TeamRadioAudioEngine {
         // Ignore
       }
       this.recognition = null;
+    }
+  }
+
+  // Studio-quality Neural MP3 playback (msedge-tts female voices) with anti-echo mic pause
+  async playNeuralMp3(base64Mp3, text = '') {
+    if (!base64Mp3) return;
+    try {
+      this.interruptPlayback();
+      await this.ensurePlaybackContext();
+
+      // Pause SpeechRecognition while neural female voice speaks
+      this.isSpeakingTts = true;
+      if (text) this.lastSpokenNorm = this._normalizeText(text);
+      if (this.recognition) {
+        try { this.recognition.abort(); } catch {}
+      }
+
+      const binary = atob(base64Mp3);
+      const bytes = new Uint8Array(binary.length);
+      for (let i = 0; i < binary.length; i++) bytes[i] = binary.charCodeAt(i);
+
+      const audioBuf = await this.playbackCtx.decodeAudioData(bytes.buffer.slice(0));
+      const src = this.playbackCtx.createBufferSource();
+      src.buffer = audioBuf;
+      if (this.radioFxEnabled) {
+        src.connect(this.highpass);
+      } else {
+        src.connect(this.outputGain);
+      }
+
+      this.playRadioBeep('start');
+      if (this.onLevel) this.onLevel('engineer', 0.72);
+      if (this.onSpeakingState) this.onSpeakingState('engineer', true, 0.85);
+
+      this.activeSources.add(src);
+      src.onended = () => {
+        this.activeSources.delete(src);
+        this.isSpeakingTts = false;
+        this.echoGuardUntil = Date.now() + 1400;
+        this.playRadioBeep('end');
+        if (this.onLevel) this.onLevel('engineer', 0);
+        if (this.onSpeakingState) this.onSpeakingState('engineer', false, 0);
+        if (this.ecoListening && this.recognition) {
+          setTimeout(() => {
+            if (this.ecoListening && !this.isSpeakingTts && this.recognition) {
+              try { this.recognition.start(); } catch {}
+            }
+          }, 1450);
+        }
+      };
+
+      src.start(0);
+    } catch {
+      this.isSpeakingTts = false;
+      if (text) this.speakEcoTts(text);
     }
   }
 

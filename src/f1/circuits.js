@@ -543,3 +543,153 @@ export function buildCompactCircuitBrief(trackId) {
     `CLAVES: ${c.keyCorners}`,
   ].join(' ');
 }
+
+// ---- Natural Language Spanish/English Voice Detector for Circuit + Session Mode ----
+const CIRCUIT_ALIASES = [
+  { id: 39, keys: ['silverstone reverso', 'silverstone al reves', 'silverstone reverse'] },
+  { id: 40, keys: ['austria reverso', 'red bull ring reverso', 'red bull ring reverse', 'austria al reves'] },
+  { id: 41, keys: ['zandvoort reverso', 'zandvoort al reves', 'zandvoort reverse', 'holanda reverso'] },
+  { id: 0, keys: ['melbourne', 'albert park', 'australia'] },
+  { id: 2, keys: ['shanghai', 'china'] },
+  { id: 3, keys: ['sakhir', 'barein', 'bahrain'] },
+  { id: 4, keys: ['barcelona', 'catalunya', 'cataluna', 'espana', 'montmelo'] },
+  { id: 5, keys: ['monaco', 'montecarlo', 'monte carlo'] },
+  { id: 6, keys: ['montreal', 'canada', 'gilles villeneuve'] },
+  { id: 7, keys: ['silverstone', 'gran bretana', 'inglaterra', 'reino unido'] },
+  { id: 9, keys: ['hungaroring', 'hungria', 'budapest'] },
+  { id: 10, keys: ['spa francorchamps', 'francorchamps', 'belgica', 'spa'] },
+  { id: 11, keys: ['monza'] },
+  { id: 12, keys: ['marina bay', 'singapur', 'singapore'] },
+  { id: 13, keys: ['suzuka', 'japon', 'japan'] },
+  { id: 14, keys: ['yas marina', 'abu dabi', 'abu dhabi', 'abudabi'] },
+  { id: 15, keys: ['cota', 'austin', 'circuit of the americas', 'texas'] },
+  { id: 16, keys: ['interlagos', 'brasil', 'brazil', 'sao paulo', 'san pablo'] },
+  { id: 17, keys: ['red bull ring', 'spielberg', 'austria'] },
+  { id: 19, keys: ['hermanos rodriguez', 'mexico', 'cdmx', 'autodromo'] },
+  { id: 20, keys: ['baku', 'azerbaiyan', 'azerbaijan'] },
+  { id: 26, keys: ['zandvoort', 'paises bajos', 'holanda'] },
+  { id: 27, keys: ['imola', 'emilia romagna', 'enzo e dino'] },
+  { id: 29, keys: ['yeda', 'jeddah', 'arabia saudita', 'arabia', 'corniche'] },
+  { id: 30, keys: ['miami'] },
+  { id: 31, keys: ['las vegas', 'vegas'] },
+  { id: 32, keys: ['lusail', 'losail', 'catar', 'qatar'] },
+];
+
+const MODE_PATTERNS = [
+  {
+    mode: 'time_trial',
+    label: 'Contrarreloj (Cronometradas)',
+    patterns: [
+      /\bcontrarreloj\b/,
+      /\bcontra\s+reloj\b/,
+      /\bcronometrad[ao]s?\b/,
+      /\bcrono\b/,
+      /\btime\s*trial\b/,
+      /\bhot\s*lap\b/,
+      /\bvuelta\s+rapida\s+sol[ao]\b/,
+    ],
+  },
+  {
+    mode: 'qualifying',
+    label: 'Clasificación',
+    patterns: [/\bclasificacion\b/, /\bqualy\b/, /\bquali\b/, /\bqualifying\b/, /\bmodo\s+pole\b/],
+  },
+  {
+    mode: 'practice',
+    label: 'Prácticas Libres',
+    patterns: [/\bpracticas?\b/, /\blibres\b/, /\bentrenamiento\b/, /\bpractice\b/],
+  },
+  {
+    mode: 'race',
+    label: 'Grand Prix (Carrera)',
+    patterns: [
+      /\bgrand\s*prix\b/,
+      /\bgran\s+premio\b/,
+      /\bg\.?p\.?\b/,
+      /\bmodo\s+carrera\b/,
+      /\bcarrera\s+sprint\b/,
+      /\bsprint\b/,
+      /\bmi\s+equipo\b/,
+      /\bmy\s+team\b/,
+      /\bcorrer\s+(una\s+)?carrera\b/,
+      /\bvoy\s+a\s+correr\s+carrera\b/,
+      /\ben\s+carrera\b/,
+    ],
+  },
+];
+
+function normalizeVoiceText(text) {
+  return String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+}
+
+function escapeRegex(s) {
+  return s.replace(/[.*+?^${}()|[\]\\]/g, '\\$&');
+}
+
+/**
+ * Parses a driver's Spanish/English spoken sentence to auto-detect circuit and/or session mode.
+ * Example: "Vamos a correr en Monza en modo contrarreloj" -> { trackId: 11, profile, mode: 'time_trial', modeLabel }
+ */
+export function parseVoiceCircuitAndMode(text) {
+  const norm = normalizeVoiceText(text);
+  if (!norm) return { trackId: null, profile: null, mode: null, modeLabel: null };
+
+  // Avoid false triggers on casual questions unless intent or explicit circuit/mode name is clear
+  let trackId = null;
+  for (const entry of CIRCUIT_ALIASES) {
+    for (const key of entry.keys) {
+      const re = new RegExp(`\\b${escapeRegex(key)}\\b`, 'i');
+      if (re.test(norm)) {
+        trackId = entry.id;
+        break;
+      }
+    }
+    if (trackId !== null) break;
+  }
+
+  let mode = null;
+  let modeLabel = null;
+  for (const m of MODE_PATTERNS) {
+    if (m.patterns.some((re) => re.test(norm))) {
+      mode = m.mode;
+      modeLabel = m.label;
+      break;
+    }
+  }
+
+  // Only treat as an explicit setup/change command if a circuit was named OR user explicitly requested a mode switch
+  const hasSetupIntent =
+    trackId !== null ||
+    /\b(modo|vamos a|voy a|pon|pone|ponme|cambia|cambiar|prepara|estudia|estudiar|arrancamos|empezamos|corremos|jugamos|configura)\b/.test(norm);
+
+  if (!hasSetupIntent) {
+    return { trackId: null, profile: null, mode: null, modeLabel: null };
+  }
+
+  return {
+    trackId,
+    profile: trackId !== null ? getCircuitProfile(trackId) : null,
+    mode,
+    modeLabel,
+  };
+}
+
+export function getModeCapabilitiesBrief(mode) {
+  switch (mode) {
+    case 'time_trial':
+      return 'OPCIONES ACTIVAS EN CONTRARRELOJ: comparación directa contra la Pole real de F1, análisis de tus 3 sectores, coaching de frenada/trail-braking, suavidad de acelerador, puntaje de manejo y celebración de récords personales. (Alertas de boxes, desgaste, gasolina y Safety Car desactivadas).';
+    case 'qualifying':
+      return 'OPCIONES ACTIVAS EN CLASIFICACIÓN: ritmo contra Pole real, ventana térmica óptima de gomas, límites de pista, sectores y coaching de vuelta lanzada.';
+    case 'practice':
+      return 'OPCIONES ACTIVAS EN PRÁCTICAS LIBRES: estudio de ritmo vs F1 real, desgaste por vuelta, suavidad de acelerador, frenadas y preparación de estrategia.';
+    case 'race':
+    default:
+      return 'OPCIONES ACTIVAS EN GRAND PRIX: estrategia completa de boxes, calculadora de undercut/overcut en vivo, clima y lluvia, gestión de neumáticos/combustible/ERS, huecos con rivales, Safety Car, adelantamientos y coaching de manejo.';
+  }
+}

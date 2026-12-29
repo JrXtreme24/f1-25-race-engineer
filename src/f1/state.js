@@ -25,6 +25,7 @@ export class RaceStateManager extends EventEmitter {
   constructor() {
     super();
     this.studiedTrackId = 16; // Default pre-selected circuit (Interlagos) until user or F1 25 selects one
+    this.manualSessionMode = null; // Pre-configured via voice/UI ('time_trial' | 'race' | 'qualifying' | 'practice'), overridden automatically by live UDP
     this.reset();
   }
 
@@ -35,6 +36,45 @@ export class RaceStateManager extends EventEmitter {
       return getCircuitProfile(id);
     }
     return null;
+  }
+
+  setManualSessionMode(mode) {
+    const labels = {
+      time_trial: 'Contrarreloj (Cronometradas)',
+      race: 'Grand Prix (Carrera)',
+      qualifying: 'Clasificación',
+      practice: 'Prácticas Libres',
+    };
+    if (!labels[mode]) return null;
+    this.manualSessionMode = mode;
+    // If live telemetry hasn't set a session yet, reflect it immediately in session metadata
+    if (!this.lastPacketAt || this.session.sessionMode === 'unknown') {
+      this.session.sessionMode = mode;
+      this.session.sessionModeLabel = labels[mode];
+      this.session.sessionTypeName = labels[mode];
+    }
+    return { mode, label: labels[mode] };
+  }
+
+  getEffectiveSessionMode() {
+    if (this.session.sessionMode && this.session.sessionMode !== 'unknown') {
+      return this.session.sessionMode;
+    }
+    return this.manualSessionMode || 'unknown';
+  }
+
+  getEffectiveSessionModeLabel() {
+    const labels = {
+      time_trial: 'Contrarreloj (Cronometradas)',
+      race: 'Grand Prix (Carrera)',
+      qualifying: 'Clasificación',
+      practice: 'Prácticas Libres',
+      unknown: 'Sin sesión',
+    };
+    if (this.session.sessionMode && this.session.sessionMode !== 'unknown') {
+      return this.session.sessionModeLabel || labels[this.session.sessionMode] || 'Sin sesión';
+    }
+    return labels[this.manualSessionMode || 'unknown'];
   }
 
   getActiveTrackId() {
@@ -94,7 +134,7 @@ export class RaceStateManager extends EventEmitter {
     this.lastSector1Ms = 0;
     this.lastSector2Ms = 0;
     this.lastSector3Ms = 0;
-    // Driver coaching: personal-best sectors, lap quality, ERS usage, slow corners
+    // Driver coaching: personal-best sectors, lap quality, ERS usage, slow corners, trail-braking/coasting & throttle smoothness
     this.bestSectorMs = [0, 0, 0];
     this.currentLapWasInvalid = false;
     this.invalidLapCount = 0;
@@ -105,6 +145,15 @@ export class RaceStateManager extends EventEmitter {
     this.slowCornerCountThisLap = 0;
     this.prevLapMaxWear = null;
     this.measuredWearPerLap = null;
+
+    // Advanced driving telemetry coaching metrics (Trophi.ai / Track Titan style, 100% local math)
+    this.cornerSamples = 0;
+    this.coastingSamples = 0;
+    this.throttleApplySamples = 0;
+    this.throttleStabSamples = 0;
+    this.prevThrottle = 0;
+    this.prevPosition = 0;
+    this.cleanLapTimesMs = [];
 
     this.prevState = {
       safetyCarStatus: 0,
@@ -231,11 +280,11 @@ export class RaceStateManager extends EventEmitter {
   }
 
   isTimeTrial() {
-    return this.session.sessionMode === 'time_trial';
+    return this.getEffectiveSessionMode() === 'time_trial';
   }
 
   isRaceMode() {
-    return this.session.sessionMode === 'race';
+    return this.getEffectiveSessionMode() === 'race';
   }
 
   _emitProactive(priority, category, summary, data = {}) {
@@ -394,8 +443,18 @@ export class RaceStateManager extends EventEmitter {
       };
       this.lapHistory.push(lapRecord);
       if (this.lapHistory.length > 10) this.lapHistory.shift();
+      const prevBest = this.bestLapMs;
       if (!this.bestLapMs || player.lastLapTimeInMS < this.bestLapMs) {
         this.bestLapMs = player.lastLapTimeInMS;
+        // Celebrate a real Personal Best improvement (>= 0.15s faster than previous PB)
+        if (prevBest && prevBest - player.lastLapTimeInMS >= 150 && this._canAlert('new_pb', 55000, 'high')) {
+          const gained = ((prevBest - player.lastLapTimeInMS) / 1000).toFixed(2);
+          this._emitProactive(
+            'high',
+            'new_pb',
+            `¡Nuevo récord personal! ${formatLapTime(player.lastLapTimeInMS)}, bajaste ${gained} segundos respecto a tu mejor vuelta.`
+          );
+        }
       }
 
       // Check Pit Stop Window opening (Race / Grand Prix only)
@@ -434,6 +493,29 @@ export class RaceStateManager extends EventEmitter {
     }
     if (player.currentLapNum > 0) {
       this.lastRecordedLap = player.currentLapNum;
+    }
+
+    // Detect clean on-track overtake in Race mode (after lap 1, outside pit lane)
+    if (
+      this.isRaceMode() &&
+      player.currentLapNum >= 2 &&
+      player.pitStatus === 0 &&
+      this.prevPosition > 1 &&
+      player.carPosition > 0 &&
+      player.carPosition < this.prevPosition
+    ) {
+      const standingsNow = this._getStandings();
+      const passedCar = standingsNow.find((r) => r.position === player.carPosition + 1);
+      if (passedCar && passedCar.pitStatus === 0 && this._canAlert('overtake', 50000, 'high')) {
+        this._emitProactive(
+          'high',
+          'overtake',
+          `¡Adelantamiento limpio sobre ${passedCar.name}! Subes a P${player.carPosition}.`
+        );
+      }
+    }
+    if (player.carPosition > 0) {
+      this.prevPosition = player.carPosition;
     }
 
     // Penalties & Track limits (Race / Grand Prix only)
@@ -479,6 +561,10 @@ export class RaceStateManager extends EventEmitter {
       return; // don't learn sectors from a spoiled lap
     }
     this.cleanLapStreak += 1;
+    if (lapMs > 30000) {
+      this.cleanLapTimesMs.push(lapMs);
+      if (this.cleanLapTimesMs.length > 8) this.cleanLapTimesMs.shift();
+    }
 
     // Compare against personal-best sectors BEFORE updating them, so the
     // driver hears where this lap lost time vs their own best (ghost proxy).
@@ -512,6 +598,7 @@ export class RaceStateManager extends EventEmitter {
     }
 
     this._coachBraking(player);
+    this._coachPedalInputs(player);
 
     const maxInnerTemp = Math.max(...player.tyresInnerTemperature);
     if (maxInnerTemp >= 111 && this._canAlert('tyre_overheat', 70000)) {
@@ -544,6 +631,118 @@ export class RaceStateManager extends EventEmitter {
         }
       }
     }
+  }
+
+  // Trail-braking / coasting & throttle smoothness detector (inspired by Trophi.ai & Track Titan)
+  _coachPedalInputs(t) {
+    if (t.speed >= 65 && t.speed <= 220) {
+      this.cornerSamples += 1;
+      if (t.throttle < 0.05 && t.brake < 0.05) {
+        this.coastingSamples += 1;
+      }
+    }
+
+    if (t.speed >= 40 && t.speed <= 190 && t.throttle > 0.15) {
+      this.throttleApplySamples += 1;
+      if (t.throttle - this.prevThrottle >= 0.42 && this.prevThrottle < 0.35) {
+        this.throttleStabSamples += 1;
+      }
+    }
+    this.prevThrottle = t.throttle;
+  }
+
+  _computeDrivingCoach(lap, status, dmg, carAhead, reality) {
+    const coastingPct = this.cornerSamples >= 15
+      ? Math.round((this.coastingSamples / this.cornerSamples) * 100)
+      : 0;
+    const throttleStabPct = this.throttleApplySamples >= 15
+      ? Math.round((this.throttleStabSamples / this.throttleApplySamples) * 100)
+      : 0;
+    const throttleSmoothnessPct = Math.max(0, Math.min(100, 100 - throttleStabPct * 3));
+
+    // Lap-to-lap consistency (std-dev in seconds across recent clean laps)
+    let consistencyStdSec = null;
+    if (this.cleanLapTimesMs.length >= 2) {
+      const mean = this.cleanLapTimesMs.reduce((a, b) => a + b, 0) / this.cleanLapTimesMs.length;
+      const variance =
+        this.cleanLapTimesMs.reduce((a, b) => a + (b - mean) ** 2, 0) / this.cleanLapTimesMs.length;
+      consistencyStdSec = Number((Math.sqrt(variance) / 1000).toFixed(2));
+    }
+
+    // Composite Pilot Score (0-100)
+    let score = 84;
+    if (consistencyStdSec !== null) {
+      score += consistencyStdSec <= 0.35 ? 10 : consistencyStdSec <= 0.7 ? 5 : consistencyStdSec >= 1.5 ? -10 : -3;
+    }
+    if (this.cornerSamples >= 15) {
+      if (coastingPct > 28) score -= Math.min(14, Math.round((coastingPct - 25) * 0.6));
+      else if (coastingPct <= 14) score += 4;
+    }
+    if (this.throttleApplySamples >= 15) {
+      if (throttleSmoothnessPct < 72) score -= Math.min(12, Math.round((75 - throttleSmoothnessPct) * 0.4));
+      else if (throttleSmoothnessPct >= 88) score += 4;
+    }
+    score += Math.min(6, this.cleanLapStreak * 2);
+    score -= Math.min(15, this.invalidLapCount * 4);
+    score = Math.max(25, Math.min(100, Math.round(score)));
+
+    // Live Undercut / Overcut window calculator (Race mode only)
+    let undercut = { status: 'N/A', detail: 'Solo disponible en carrera' };
+    if (this.isRaceMode() && carAhead && reality) {
+      const pitLoss = reality.pitLossGreenSec || 21;
+      const gap = carAhead.gapSec || 0;
+      const myWear = dmg ? Math.max(...dmg.tyresWear) : 0;
+      const myAge = status?.tyresAgeLaps || 0;
+      const rivalAge = carAhead.tyreAge || 0;
+      const freshTyreGainSec = 2.4; // typical F1 fresh-tyre outlap advantage
+
+      if (gap <= freshTyreGainSec && (myAge >= 10 || myWear >= 42)) {
+        undercut = {
+          status: 'UNDERCUT VIABLE',
+          detail: `${carAhead.name} a ${gap.toFixed(1)}s (gomas ${rivalAge}v) · Parando antes ganas ~${freshTyreGainSec.toFixed(1)}s`,
+        };
+      } else if (gap <= 4.5 && myWear < 45 && rivalAge > myAge + 4) {
+        undercut = {
+          status: 'OVERCUT VIABLE',
+          detail: `Tus gomas más frescas (${myAge}v vs ${rivalAge}v); alarga en aire limpio`,
+        };
+      } else if (gap > pitLoss - freshTyreGainSec) {
+        undercut = {
+          status: 'VENTANA LIBRE',
+          detail: `Hueco amplio (${gap.toFixed(1)}s vs pit ${pitLoss}s)`,
+        };
+      } else {
+        undercut = {
+          status: 'MANTENER RITMO',
+          detail: `Gap ${gap.toFixed(1)}s con ${carAhead.name} · Sin undercut inmediato`,
+        };
+      }
+    }
+
+    // Actionable top coaching focus
+    let focusTip = 'Mantén vueltas limpias y busca consistencia en frenadas.';
+    if (this.invalidLapCount > 0 && this.cleanLapStreak === 0) {
+      focusTip = 'Prioriza 2 vueltas limpias dentro de límites de pista antes de apretar.';
+    } else if (this.cornerSamples >= 15 && coastingPct >= 26) {
+      focusTip = `Mucho coasting en curvas (${coastingPct}%): alarga el trail-braking hacia el vértice.`;
+    } else if (this.throttleApplySamples >= 15 && throttleSmoothnessPct < 75) {
+      focusTip = `Acelerador brusco a la salida (${throttleSmoothnessPct}% suave): dosifica progresivo para evitar patinaje.`;
+    } else if (this.slowCornerCountThisLap >= 2) {
+      focusTip = 'Frenando tarde en curvas lentas: frena unos metros antes y sal más rápido.';
+    } else if (this.cleanLapStreak >= 3) {
+      focusTip = `Excelente racha de ${this.cleanLapStreak} vueltas limpias; ya puedes buscar 2 décimas en frenada.`;
+    }
+
+    return {
+      score,
+      cleanLapStreak: this.cleanLapStreak,
+      invalidLapCount: this.invalidLapCount,
+      consistencyStdSec,
+      coastingPct,
+      throttleSmoothnessPct,
+      undercut,
+      focusTip,
+    };
   }
 
   _handleCarStatus(d) {
@@ -797,14 +996,22 @@ export class RaceStateManager extends EventEmitter {
 
     const isConnected = this.lastPacketAt > 0 && Date.now() - this.lastPacketAt < 4000;
     const reality = this._computeRealityComparison(lap, tel, status, dmg, visualTyre);
+    const drivingCoach = this._computeDrivingCoach(lap, status, dmg, carAhead, reality);
+
+    const effectiveSession = {
+      ...this.session,
+      sessionMode: this.getEffectiveSessionMode(),
+      sessionModeLabel: this.getEffectiveSessionModeLabel(),
+    };
 
     return {
       connected: isConnected,
       source: isConnected ? this.source : 'waiting',
       packetCount: this.packetCount,
       packetFormat: this.packetFormat,
-      session: this.session,
+      session: effectiveSession,
       reality,
+      drivingCoach,
       driver: {
         name: part?.name || 'Piloto',
         team: part?.teamName || 'Escudería F1',
@@ -907,16 +1114,18 @@ export class RaceStateManager extends EventEmitter {
   getCompactContextSummary() {
     const s = this.getSnapshot();
     const r = s.reality;
+    const c = s.drivingCoach;
+    const modeLabel = this.getEffectiveSessionModeLabel();
     if (!s.connected) {
       return r
-        ? `Sin pista aún. Circuito estudiado: ${r.circuitName} (Pole F1 ${r.realPoleFormatted}, Ritmo ${r.realRacePaceFormatted}, Pit ${r.pitLossGreenSec}s/${r.pitLossScSec}s SC).`
-        : 'Sin telemetría activa.';
+        ? `Sin pista aún. MODO:${modeLabel} | Circuito estudiado: ${r.circuitName} (Pole F1 ${r.realPoleFormatted}, Ritmo ${r.realRacePaceFormatted}, Pit ${r.pitLossGreenSec}s/${r.pitLossScSec}s SC).`
+        : `Sin telemetría activa. MODO:${modeLabel}.`;
     }
     if (this.isTimeTrial()) {
       const vsPole = r && r.bestDeltaVsRealPoleSec !== null
         ? `vsPoleF1:${r.bestDeltaVsRealPoleSec >= 0 ? '+' : ''}${r.bestDeltaVsRealPoleSec}s`
         : '';
-      return `MODO:CONTRARRELOJ (CRONOMETRADAS)|${s.session.trackName}|V${s.driver.currentLap}|Ult:${s.driver.lastLapFormatted}|Mejor:${s.driver.bestLapFormatted}(${vsPole})|Sin pits/fuel/desgaste/rivales`;
+      return `MODO:CONTRARRELOJ (CRONOMETRADAS)|${s.session.trackName}|V${s.driver.currentLap}|Ult:${s.driver.lastLapFormatted}|Mejor:${s.driver.bestLapFormatted}(${vsPole})|Score:${c.score}/100|Coast:${c.coastingPct}%|AcelSuave:${c.throttleSmoothnessPct}%|RachaLimpia:${c.cleanLapStreak}|Sin pits/fuel/desgaste/rivales`;
     }
     const maxWear = Math.max(s.tyres.fl.wear, s.tyres.fr.wear, s.tyres.rl.wear, s.tyres.rr.wear);
     const ahead = s.rivals.ahead ? `Del:P${s.rivals.ahead.position} ${s.rivals.ahead.name}(-${s.rivals.ahead.gapSec}s,${s.rivals.ahead.tyreCode}${s.rivals.ahead.tyreAge}v)` : 'Líder';
@@ -924,7 +1133,23 @@ export class RaceStateManager extends EventEmitter {
     const vsReal = r && r.paceDeltaVsRealRaceSec !== null
       ? `vsF1Real:${r.paceDeltaVsRealRaceSec >= 0 ? '+' : ''}${r.paceDeltaVsRealRaceSec}s`
       : '';
-    return `MODO:${s.session.sessionModeLabel}|${s.session.trackName}|P${s.driver.position}|V${s.driver.currentLap}/${s.driver.totalLaps}|Ult:${s.driver.lastLapFormatted}(${vsReal})|Goma:${s.tyres.compoundCode}${s.tyres.ageLaps}v(${Math.round(maxWear)}%,${r?.tyreWindowStatus || ''})|Fuel:${s.powertrain.fuelDeltaLaps >= 0 ? '+' : ''}${s.powertrain.fuelDeltaLaps}v|ERS:${s.powertrain.ersPercent}%|Clima:${s.session.weatherName}|SC:${s.session.safetyCarName}|${ahead}|${behind}|DmgFL/FR:${s.damage.frontLeftWing}/${s.damage.frontRightWing}%|Pen:${s.driver.penaltiesSec}s`;
+    return `MODO:${modeLabel}|${s.session.trackName}|P${s.driver.position}|V${s.driver.currentLap}/${s.driver.totalLaps}|Ult:${s.driver.lastLapFormatted}(${vsReal})|Goma:${s.tyres.compoundCode}${s.tyres.ageLaps}v(${Math.round(maxWear)}%,${r?.tyreWindowStatus || ''})|Fuel:${s.powertrain.fuelDeltaLaps >= 0 ? '+' : ''}${s.powertrain.fuelDeltaLaps}v|ERS:${s.powertrain.ersPercent}%|Clima:${s.session.weatherName}|SC:${s.session.safetyCarName}|${ahead}|${behind}|Undercut:${c.undercut.status}|Score:${c.score}/100|DmgFL/FR:${s.damage.frontLeftWing}/${s.damage.frontRightWing}%|Pen:${s.driver.penaltiesSec}s`;
+  }
+
+  getToolDrivingCoach() {
+    const s = this.getSnapshot();
+    const c = s.drivingCoach;
+    return {
+      ok: s.connected,
+      scoreManejo: c.score,
+      rachaVueltasLimpias: c.cleanLapStreak,
+      vueltasInvalidadas: c.invalidLapCount,
+      consistenciaStdSeg: c.consistencyStdSec,
+      coastingCurvaPct: c.coastingPct,
+      suavidadAceleradorPct: c.throttleSmoothnessPct,
+      undercut: c.undercut,
+      consejoPrioritario: c.focusTip,
+    };
   }
 
   getToolRaceTelemetry() {

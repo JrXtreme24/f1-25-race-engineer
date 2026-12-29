@@ -81,6 +81,10 @@ function connectWS() {
         audioEngine.enqueuePcm24k(msg.data);
         break;
 
+      case 'tts_audio':
+        audioEngine.playNeuralMp3(msg.data, msg.text);
+        break;
+
       case 'tts_speak':
         audioEngine.speakEcoTts(msg.text);
         break;
@@ -98,7 +102,7 @@ function connectWS() {
         break;
 
       case 'transcript_final':
-        finalizeLiveTranscript(msg.role, msg.text, msg.lap);
+        finalizeLiveTranscript(msg.role, msg.text, msg.lap, msg.mood);
         break;
 
       case 'proactive_alert':
@@ -162,7 +166,9 @@ async function loadConfig() {
     const res = await fetch('/api/config');
     const cfg = await res.json();
     $('engineerNameInput').value = cfg.engineerName || 'Marco';
-    $('voiceSelect').value = cfg.voiceName || 'Charon';
+    $('voiceSelect').value = cfg.voiceName || 'Aoede';
+    if ($('ecoVoiceSelect')) $('ecoVoiceSelect').value = cfg.ecoVoice || 'es-MX-DaliaNeural';
+    if ($('personalitySelect')) $('personalitySelect').value = cfg.personality || 'dynamic';
     $('radioEngineSelect').value = cfg.radioEngine || 'eco';
     $('alertPrioritySelect').value = cfg.alertMinPriority || 'high';
     $('modelSelect').value = cfg.model || 'gemini-3.8-live';
@@ -187,6 +193,8 @@ $('settingsForm').addEventListener('submit', async (e) => {
     apiKey: $('apiKeyInput').value.trim(),
     engineerName: $('engineerNameInput').value.trim() || 'Marco',
     voiceName: $('voiceSelect').value,
+    ecoVoice: $('ecoVoiceSelect') ? $('ecoVoiceSelect').value : 'es-MX-DaliaNeural',
+    personality: $('personalitySelect') ? $('personalitySelect').value : 'dynamic',
     radioEngine: $('radioEngineSelect').value,
     alertMinPriority: $('alertPrioritySelect').value,
     model: $('modelSelect').value,
@@ -383,8 +391,43 @@ $('stopVoiceBtn')?.addEventListener('click', () => {
   }
 });
 
+$('volSlider')?.addEventListener('input', (e) => {
+  audioEngine.setVolume(e.target.value);
+});
+
 $('vadSlider').addEventListener('input', (e) => {
   audioEngine.setVadThreshold(e.target.value);
+});
+
+$('testVoiceBtn')?.addEventListener('click', async () => {
+  const btn = $('testVoiceBtn');
+  const voice = $('ecoVoiceSelect')?.value || 'es-MX-DaliaNeural';
+  const name = $('engineerNameInput')?.value?.trim() || 'tu ingeniera';
+  btn.disabled = true;
+  btn.textContent = 'Probando...';
+  try {
+    const res = await fetch('/api/tts', {
+      method: 'POST',
+      headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({
+        voice,
+        text: `Hola, soy ${name}, tu ingeniera de carrera. Radio clara y lista para salir a pista.`,
+      }),
+    });
+    if (!res.ok) throw new Error('Error generando voz');
+    const buf = await res.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let bin = '';
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+      bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    await audioEngine.playNeuralMp3(btoa(bin), '');
+  } catch {
+    audioEngine.speakEcoTts(`Hola, soy ${name}, tu ingeniera de carrera.`);
+  } finally {
+    btn.disabled = false;
+    btn.textContent = 'Probar Voz';
+  }
 });
 
 $('radioFxToggle').addEventListener('change', (e) => {
@@ -524,9 +567,10 @@ function updateLiveTranscript(role, text) {
   box.scrollTop = box.scrollHeight;
 }
 
-function finalizeLiveTranscript(role, text, lap) {
+function finalizeLiveTranscript(role, text, lap, mood = '') {
   const lapTag = lap > 0 ? ` · VUELTA ${lap}` : '';
-  const meta = role === 'driver' ? `PILOTO${lapTag}` : `${(aiStatus.engineerName || 'MARCO').toUpperCase()}${lapTag}`;
+  const moodTag = role === 'engineer' && mood ? ` · ${mood.toUpperCase()}` : '';
+  const meta = role === 'driver' ? `PILOTO${lapTag}` : `${(aiStatus.engineerName || 'MARCO').toUpperCase()}${lapTag}${moodTag}`;
   if (liveDeltaEl[role]) {
     liveDeltaEl[role].querySelector('.msg-meta').textContent = meta;
     liveDeltaEl[role].querySelector('p').textContent = text;
@@ -613,6 +657,32 @@ function renderTelemetry(s) {
   if (!s) return;
 
   renderReality(s.reality);
+  if (s.drivingCoach) {
+    const c = s.drivingCoach;
+    const scoreEl = $('coachScoreVal');
+    const coastEl = $('coachCoastVal');
+    const throtEl = $('coachThrottleVal');
+    const ucEl = $('coachUndercutVal');
+    if (scoreEl) {
+      scoreEl.textContent = s.connected ? `Manejo: ${c.score}/100` : 'Manejo: --/100';
+      scoreEl.classList.toggle('good', s.connected && c.score >= 85);
+      scoreEl.classList.toggle('warn', s.connected && c.score < 70);
+    }
+    if (coastEl) {
+      coastEl.textContent = s.connected ? `Coasting: ${c.coastingPct}%` : 'Coasting: --%';
+      coastEl.classList.toggle('warn', s.connected && c.coastingPct >= 26);
+    }
+    if (throtEl) {
+      throtEl.textContent = s.connected ? `Acel. suave: ${c.throttleSmoothnessPct}%` : 'Acel. suave: --%';
+      throtEl.classList.toggle('warn', s.connected && c.throttleSmoothnessPct < 75);
+    }
+    if (ucEl) {
+      const st = c.undercut?.status || 'N/A';
+      ucEl.textContent = `Estrat.: ${st}`;
+      ucEl.title = c.undercut?.detail || '';
+      ucEl.classList.toggle('good', st === 'UNDERCUT VIABLE' || st === 'OVERCUT VIABLE');
+    }
+  }
 
   const udpPill = $('udpPill');
   udpPill.classList.remove('live', 'sim');

@@ -12,6 +12,8 @@ import { RaceStateManager } from './f1/state.js';
 import { F125TelemetrySimulator } from './f1/simulator.js';
 import { listAllCircuits } from './f1/circuits.js';
 import { RaceEngineerAI } from './ai/engineer.js';
+import { synthesizeNeuralMp3, NEURAL_FEMALE_VOICES, DEFAULT_ECO_VOICE } from './ai/tts.js';
+import { PERSONALITY_STYLES } from './ai/personality.js';
 
 const __filename = fileURLToPath(import.meta.url);
 const __dirname = path.dirname(__filename);
@@ -29,7 +31,9 @@ let runtimeConfig = {
   radioEngine: process.env.RADIO_ENGINE || 'eco', // 'eco' (15x+ duration) | 'live' (Gemini 3.8 Live)
   model: process.env.GEMINI_LIVE_MODEL || 'gemini-3.8-live',
   ecoModel: process.env.GEMINI_ECO_MODEL || 'gemini-3.5-flash-lite',
-  voiceName: process.env.ENGINEER_VOICE || 'Charon',
+  voiceName: process.env.ENGINEER_VOICE || 'Aoede',
+  ecoVoice: process.env.ECO_VOICE || DEFAULT_ECO_VOICE,
+  personality: process.env.ENGINEER_PERSONALITY || 'dynamic',
   engineerName: process.env.ENGINEER_NAME || 'Marco',
   udpPort: UDP_PORT,
   proactiveEnabled: true,
@@ -44,6 +48,8 @@ engineer.config.radioEngine = runtimeConfig.radioEngine;
 engineer.config.model = runtimeConfig.model;
 engineer.config.ecoModel = runtimeConfig.ecoModel;
 engineer.config.voiceName = runtimeConfig.voiceName;
+engineer.config.ecoVoice = runtimeConfig.ecoVoice;
+engineer.config.personality = runtimeConfig.personality;
 engineer.config.engineerName = runtimeConfig.engineerName;
 
 const simulator = new F125TelemetrySimulator((buf) => {
@@ -62,7 +68,9 @@ function saveEnvConfig(cfg) {
     `RADIO_ENGINE=${cfg.radioEngine || 'eco'}`,
     `GEMINI_LIVE_MODEL=${cfg.model || 'gemini-3.8-live'}`,
     `GEMINI_ECO_MODEL=${cfg.ecoModel || 'gemini-3.5-flash-lite'}`,
-    `ENGINEER_VOICE=${cfg.voiceName || 'Charon'}`,
+    `ENGINEER_VOICE=${cfg.voiceName || 'Aoede'}`,
+    `ECO_VOICE=${cfg.ecoVoice || DEFAULT_ECO_VOICE}`,
+    `ENGINEER_PERSONALITY=${cfg.personality || 'dynamic'}`,
     `ENGINEER_NAME=${cfg.engineerName || 'Marco'}`,
   ];
   fs.writeFileSync(ENV_PATH, lines.join('\n') + '\n', 'utf8');
@@ -164,6 +172,10 @@ const server = http.createServer(async (req, res) => {
         model: runtimeConfig.model,
         ecoModel: runtimeConfig.ecoModel,
         voiceName: runtimeConfig.voiceName,
+        ecoVoice: runtimeConfig.ecoVoice,
+        ecoVoices: NEURAL_FEMALE_VOICES,
+        personality: runtimeConfig.personality,
+        personalities: Object.values(PERSONALITY_STYLES).map((p) => ({ id: p.id, label: p.label })),
         engineerName: runtimeConfig.engineerName,
         udpPort: runtimeConfig.udpPort,
         proactiveEnabled: runtimeConfig.proactiveEnabled,
@@ -188,6 +200,12 @@ const server = http.createServer(async (req, res) => {
       if (typeof body.voiceName === 'string' && body.voiceName.trim()) {
         runtimeConfig.voiceName = body.voiceName.trim();
       }
+      if (typeof body.ecoVoice === 'string' && body.ecoVoice.trim()) {
+        runtimeConfig.ecoVoice = body.ecoVoice.trim();
+      }
+      if (body.personality && PERSONALITY_STYLES[body.personality]) {
+        runtimeConfig.personality = body.personality;
+      }
       if (typeof body.engineerName === 'string' && body.engineerName.trim()) {
         runtimeConfig.engineerName = body.engineerName.trim();
       }
@@ -204,6 +222,8 @@ const server = http.createServer(async (req, res) => {
       engineer.config.radioEngine = runtimeConfig.radioEngine;
       engineer.config.model = runtimeConfig.model;
       engineer.config.voiceName = runtimeConfig.voiceName;
+      engineer.config.ecoVoice = runtimeConfig.ecoVoice;
+      engineer.config.personality = runtimeConfig.personality;
       engineer.config.engineerName = runtimeConfig.engineerName;
 
       if (body.saveToEnv !== false) {
@@ -216,6 +236,31 @@ const server = http.createServer(async (req, res) => {
       res.end(JSON.stringify({ ok: true, hasApiKey: Boolean(runtimeConfig.apiKey) }));
     } catch (err) {
       res.writeHead(400, { 'Content-Type': 'application/json' });
+      res.end(JSON.stringify({ ok: false, error: err.message }));
+    }
+    return;
+  }
+
+  if (pathname === '/api/tts' && req.method === 'POST') {
+    try {
+      const body = await readBody(req);
+      const text = typeof body.text === 'string' ? body.text.trim() : '';
+      const voice = typeof body.voice === 'string' && body.voice.trim() ? body.voice.trim() : runtimeConfig.ecoVoice;
+      if (!text) {
+        res.writeHead(400, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'Texto vacío.' }));
+        return;
+      }
+      const mp3 = await synthesizeNeuralMp3(text, voice);
+      if (!mp3) {
+        res.writeHead(502, { 'Content-Type': 'application/json' });
+        res.end(JSON.stringify({ ok: false, error: 'TTS neural temporalmente no disponible.' }));
+        return;
+      }
+      res.writeHead(200, { 'Content-Type': 'audio/mpeg', 'Cache-Control': 'no-store' });
+      res.end(mp3);
+    } catch (err) {
+      res.writeHead(500, { 'Content-Type': 'application/json' });
       res.end(JSON.stringify({ ok: false, error: err.message }));
     }
     return;
@@ -282,7 +327,40 @@ function broadcast(payload) {
 // Forward AI Race Engineer events to all connected dashboard clients
 engineer.on('status', (status) => broadcast({ type: 'ai_status', status }));
 engineer.on('audio_out', (chunk) => broadcast({ type: 'audio_out', data: chunk.data }));
-engineer.on('tts_speak', (payload) => broadcast({ type: 'tts_speak', text: payload.text }));
+engineer.on('tts_speak', async (payload) => {
+  const mp3 = await synthesizeNeuralMp3(payload.text, runtimeConfig.ecoVoice, {
+    rate: payload.rate || '+5%',
+    pitch: payload.pitch || '+0Hz',
+  });
+  if (mp3) {
+    broadcast({ type: 'tts_audio', data: mp3.toString('base64'), text: payload.text });
+  } else {
+    broadcast({ type: 'tts_speak', text: payload.text });
+  }
+});
+engineer.on('session_configured', ({ trackId, trackName, mode, modeLabel }) => {
+  if (trackId !== null && trackId !== undefined) {
+    simulator.setCircuit(trackId);
+  }
+  if (mode) {
+    simulator.setSessionMode(mode);
+  }
+  broadcast({
+    type: 'telemetry',
+    state: raceState.getSnapshot(),
+    simulatorRunning: simulator.running,
+  });
+  const parts = [];
+  if (trackName) parts.push(`Circuito: ${trackName}`);
+  if (modeLabel && modeLabel !== 'Sin sesión') parts.push(`Modo: ${modeLabel}`);
+  if (parts.length) {
+    broadcast({
+      type: 'log',
+      level: 'info',
+      message: `Configuración automática por voz → ${parts.join(' · ')}.`,
+    });
+  }
+});
 engineer.on('interrupted', () => broadcast({ type: 'audio_interrupt' }));
 engineer.on('turn_complete', () => broadcast({ type: 'turn_complete' }));
 engineer.on('transcript_delta', (t) => broadcast({ type: 'transcript_delta', ...t }));
@@ -342,6 +420,8 @@ wss.on('connection', (ws) => {
               radioEngine: msg.radioEngine || runtimeConfig.radioEngine,
               model: msg.model || runtimeConfig.model,
               voiceName: msg.voiceName || runtimeConfig.voiceName,
+              ecoVoice: msg.ecoVoice || runtimeConfig.ecoVoice,
+              personality: msg.personality || runtimeConfig.personality,
               engineerName: msg.engineerName || runtimeConfig.engineerName,
             });
           } catch (err) {
@@ -365,6 +445,25 @@ wss.on('connection', (ws) => {
                   ? 'Motor cambiado a ECO (gemini-3.5-flash-lite · ahorro extremo de tokens). Pulsa Conectar Radio IA.'
                   : 'Motor cambiado a LIVE (gemini-3.8-live · voz nativa). Pulsa Conectar Radio IA.',
             });
+          }
+          break;
+
+        case 'set_session_mode':
+          if (msg.mode) {
+            const info = raceState.setManualSessionMode(msg.mode);
+            if (info) {
+              simulator.setSessionMode(info.mode);
+              broadcast({
+                type: 'telemetry',
+                state: raceState.getSnapshot(),
+                simulatorRunning: simulator.running,
+              });
+              broadcast({
+                type: 'log',
+                level: 'info',
+                message: `Modo pre-configurado: ${info.label}.`,
+              });
+            }
           }
           break;
 

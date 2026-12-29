@@ -31,8 +31,38 @@ export class F125TelemetrySimulator {
     if (!profile) return;
     this.trackId = profile.id;
     this.trackLength = profile.lengthM;
-    this.baseLapMs = profile.realRacePaceMs;
-    this.lastLapMs = Math.round(profile.realRacePaceMs + 380); // slightly slower than real F1 race pace for realistic comparison
+    this.baseLapMs = this.sessionType === 18 ? profile.realPoleMs : profile.realRacePaceMs;
+    this.lastLapMs = Math.round(this.baseLapMs + 380);
+    if (this.running) {
+      this._emitSession();
+      this._emitLapData();
+    }
+  }
+
+  setSessionMode(mode) {
+    const map = {
+      time_trial: 18,
+      qualifying: 10,
+      practice: 1,
+      race: 15,
+    };
+    if (!map[mode]) return;
+    this.sessionType = map[mode];
+    const profile = getCircuitProfile(this.trackId ?? 16) || getCircuitProfile(16);
+    if (mode === 'time_trial') {
+      this.totalLaps = 0;
+      this.baseLapMs = profile.realPoleMs;
+    } else if (mode === 'qualifying') {
+      this.totalLaps = 0;
+      this.baseLapMs = profile.realPoleMs + 250;
+    } else if (mode === 'practice') {
+      this.totalLaps = 0;
+      this.baseLapMs = profile.realRacePaceMs;
+    } else {
+      this.totalLaps = 36;
+      this.baseLapMs = profile.realRacePaceMs;
+    }
+    this.lastLapMs = Math.round(this.baseLapMs + 380);
     if (this.running) {
       this._emitSession();
       this._emitLapData();
@@ -44,7 +74,8 @@ export class F125TelemetrySimulator {
     this.sessionTime = 980.0;
     const profile = getCircuitProfile(this.trackId ?? 16) || getCircuitProfile(16);
     this.trackId = profile.id;
-    this.totalLaps = 36;
+    this.sessionType = this.sessionType || 15;
+    this.totalLaps = this.sessionType === 15 ? 36 : 0;
     this.currentLap = 13;
     this.lapProgress = 0.25; // 0..1 around lap
     this.trackLength = profile.lengthM;
@@ -239,10 +270,10 @@ export class F125TelemetrySimulator {
     buf.writeInt8(this.airTemp, 31);
     buf.writeUInt8(this.totalLaps, 32);
     buf.writeUInt16LE(this.trackLength, 33);
-    buf.writeUInt8(15, 35); // Carrera
+    buf.writeUInt8(this.sessionType || 15, 35); // Session type (15=Race, 18=Time Trial, 10=Qualy, 1=Practice)
     buf.writeInt8(this.trackId, 36);
     buf.writeUInt8(0, 37); // F1 Modern
-    buf.writeUInt16LE(3200, 38);
+    buf.writeUInt16LE(this.sessionType === 18 ? 0 : 3200, 38);
     buf.writeUInt16LE(5400, 40);
     buf.writeUInt8(80, 42); // pit speed limit
     buf.writeUInt8(0, 43); // not paused

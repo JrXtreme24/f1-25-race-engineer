@@ -481,6 +481,7 @@
             showHud('engineer', 'TEAM RADIO · INGENIERO IA', engineerName, 'HABLANDO', null, 0);
             break;
 
+          case 'tts_audio':
           case 'tts_speak': {
             const estMs = Math.min(12000, Math.max(2400, (msg.text || '').length * 68));
             triggerEngineerSpeech(msg.text || '', estMs);

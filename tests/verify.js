@@ -4,7 +4,8 @@ import { parsePacket, HEADER_SIZE } from '../src/f1/parser.js';
 import { RaceStateManager } from '../src/f1/state.js';
 import { F125TelemetrySimulator } from '../src/f1/simulator.js';
 import { PACKET_IDS } from '../src/f1/constants.js';
-import { listAllCircuits, getCircuitProfile } from '../src/f1/circuits.js';
+import { listAllCircuits, getCircuitProfile, parseVoiceCircuitAndMode, getModeCapabilitiesBrief } from '../src/f1/circuits.js';
+import { detectRacingMood, extractOpener, getPersonalityStyle } from '../src/ai/personality.js';
 
 console.log('1) Testing F1 25 Real Circuit Database...');
 const circuits = listAllCircuits();
@@ -222,6 +223,121 @@ console.log('7) Testing Time Trial (Contrarreloj) vs Grand Prix Detection & Glob
   assert.equal(secondBlocked, false, 'Second non-critical alert within 45s must be suppressed');
   assert.equal(critAllowed, true, 'Critical emergency alert must bypass global cooldown');
   console.log('   OK: Contrarreloj (18/13) vs Grand Prix (15) detection & 45s anti-spam cooldown verified.');
+}
+
+console.log('8) Testing Voice Auto-Setup of Circuit & Session Mode (Spanish Natural Language)...');
+{
+  const r1 = parseVoiceCircuitAndMode('Vamos a correr en Monza en modo contrarreloj');
+  assert.equal(r1.trackId, 11);
+  assert.equal(r1.mode, 'time_trial');
+
+  const r2 = parseVoiceCircuitAndMode('Prepara un Grand Prix en Brasil por favor');
+  assert.equal(r2.trackId, 16);
+  assert.equal(r2.mode, 'race');
+
+  const r3 = parseVoiceCircuitAndMode('Cambiamos a México en clasificación');
+  assert.equal(r3.trackId, 19);
+  assert.equal(r3.mode, 'qualifying');
+
+  const r4 = parseVoiceCircuitAndMode('Pon Silverstone reverso en prácticas libres');
+  assert.equal(r4.trackId, 39);
+  assert.equal(r4.mode, 'practice');
+
+  const r5 = parseVoiceCircuitAndMode('¿Cómo están mis neumáticos ahora?');
+  assert.equal(r5.trackId, null);
+  assert.equal(r5.mode, null);
+
+  assert.ok(getModeCapabilitiesBrief('time_trial').includes('Pole real'), 'Time trial capabilities brief must mention Pole real');
+  assert.ok(getModeCapabilitiesBrief('race').includes('undercut'), 'Race capabilities brief must mention undercut');
+  console.log('   OK: Voice circuit & session mode auto-detection verified across Spanish commands.');
+}
+
+console.log('9) Testing Dynamic Mood Engine, Personality Styles & Anti-Repetition...');
+{
+  assert.equal(getPersonalityStyle('dynamic').temperature, 0.78);
+  assert.equal(getPersonalityStyle('streamer').temperature, 0.86);
+  assert.equal(extractOpener('¡Copiado, vamos a fondo!'), 'Copiado, vamos a');
+
+  const mSetup = detectRacingMood(null, { isAutoSetup: true });
+  assert.equal(mSetup.id, 'SETUP_BRIEFING');
+  const mSc = detectRacingMood(null, { eventCategory: 'safety_car' });
+  assert.equal(mSc.id, 'EMERGENCY_CALM');
+  const mPb = detectRacingMood(null, { eventCategory: 'new_pb' });
+  assert.equal(mPb.id, 'HOTLAP_CELEBRATION');
+  const mBattle = detectRacingMood({
+    connected: true,
+    session: { sessionMode: 'race', safetyCarStatus: 0 },
+    driver: { totalLaps: 20, lapsRemaining: 10, currentLapInvalid: false },
+    tyres: { fl: { wear: 25 }, fr: { wear: 25 }, rl: { wear: 22 }, rr: { wear: 22 } },
+    damage: { frontLeftWing: 0, frontRightWing: 0, rearWing: 0 },
+    rivals: { ahead: { gapSec: 0.72 }, behind: { gapSec: 3.1 } },
+  });
+  assert.equal(mBattle.id, 'BATTLE_INTENSE');
+  const mFinal = detectRacingMood({
+    connected: true,
+    session: { sessionMode: 'race', safetyCarStatus: 0 },
+    driver: { totalLaps: 20, lapsRemaining: 1, currentLapInvalid: false },
+    tyres: { fl: { wear: 45 }, fr: { wear: 45 }, rl: { wear: 42 }, rr: { wear: 42 } },
+    damage: { frontLeftWing: 0, frontRightWing: 0, rearWing: 0 },
+    rivals: { ahead: null, behind: null },
+  });
+  assert.equal(mFinal.id, 'FINAL_LAP_HYPE');
+  assert.notEqual(mFinal.ttsRate, mSc.ttsRate, 'Mood prosody must adapt between hype and calm');
+  console.log('   OK: Dynamic mood detection, voice prosody & anti-repetition verified.');
+}
+
+console.log('10) Testing Advanced Driving Coach (Coasting, Throttle Smoothness, Undercut, PB & Overtake)...');
+{
+  const adv = new RaceStateManager();
+  adv.alertMinPriority = 'medium';
+  adv.globalAlertCooldownMs = 0;
+  adv.setStudiedTrack(11);
+  adv.setManualSessionMode('race');
+  const advAlerts = [];
+  adv.on('proactive_alert', (a) => advAlerts.push(a));
+
+  const telPkt = (t) => ({
+    type: 'carTelemetry',
+    data: {
+      header: { packetFormat: 2025, playerCarIndex: 0, sessionUID: 9090 },
+      carTelemetryData: [
+        {
+          carIndex: 0,
+          tyresInnerTemperature: [98, 98, 98, 98],
+          tyresSurfaceTemperature: [96, 96, 96, 96],
+          tyresPressure: [22.5, 22.5, 23.0, 23.0],
+          brakesTemperature: [450, 450, 500, 500],
+          ...t,
+        },
+      ],
+    },
+  });
+  // Feed 20 corner coasting samples + throttle stab samples
+  for (let i = 0; i < 20; i++) {
+    adv.ingestPacket(telPkt({ speed: 140, throttle: 0, brake: 0 }));
+  }
+  for (let i = 0; i < 16; i++) {
+    adv.ingestPacket(telPkt({ speed: 120, throttle: 0.1, brake: 0 }));
+    adv.ingestPacket(telPkt({ speed: 125, throttle: 0.9, brake: 0 }));
+  }
+  const snapAdv = adv.getSnapshot();
+  assert.ok(snapAdv.drivingCoach.coastingPct >= 30, 'High coasting percentage must be detected');
+  assert.ok(snapAdv.drivingCoach.throttleSmoothnessPct < 70, 'Abrupt throttle stabs must reduce smoothness');
+  assert.ok(snapAdv.drivingCoach.score < 85, 'Composite driving score must reflect coasting & stabs');
+
+  // Test New Personal Best celebration
+  const lapAdv = (l) => ({
+    type: 'lapData',
+    data: {
+      header: { packetFormat: 2025, playerCarIndex: 0, sessionUID: 9090 },
+      lapData: [{ carIndex: 0, penalties: 0, cornerCuttingWarnings: 0, pitStatus: 0, numPitStops: 0, ...l }],
+    },
+  });
+  adv.ingestPacket(lapAdv({ currentLapNum: 1, lastLapTimeInMS: 0, sector1TimeMS: 27000, sector2TimeMS: 28000, carPosition: 4 }));
+  adv.ingestPacket(lapAdv({ currentLapNum: 2, lastLapTimeInMS: 82500, sector1TimeMS: 27000, sector2TimeMS: 28000, carPosition: 4 }));
+  adv.ingestPacket(lapAdv({ currentLapNum: 3, lastLapTimeInMS: 81900, sector1TimeMS: 26800, sector2TimeMS: 27800, carPosition: 4 }));
+  assert.ok(advAlerts.some((a) => a.category === 'new_pb'), 'Personal Best celebration alert must fire');
+  console.log(`   OK: Driving coach (score=${snapAdv.drivingCoach.score}, coast=${snapAdv.drivingCoach.coastingPct}%, smooth=${snapAdv.drivingCoach.throttleSmoothnessPct}%) & PB alert verified.`);
 }
 
 console.log('\nALL VERIFICATION TESTS PASSED!');

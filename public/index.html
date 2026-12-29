@@ -270,7 +270,13 @@
           <div class="sector-compare mono" id="sectorCompareRow">
             <span>S1: --</span><span>S2: --</span><span>S3: --</span>
           </div>
-          <div class="reality-notes" id="realityNotes">Selecciona el circuito antes de correr para estudiar sus claves reales de F1.</div>
+          <div class="coach-strip" id="coachStrip">
+            <span class="coach-pill" id="coachScoreVal" title="Puntaje en vivo de tu pilotaje (consistencia, suavidad y trail-braking)">Manejo: --/100</span>
+            <span class="coach-pill" id="coachCoastVal" title="Tiempo sin acelerar ni frenar en curva (menor % = mejor trail-braking)">Coasting: --%</span>
+            <span class="coach-pill" id="coachThrottleVal" title="Suavidad al pisar el acelerador saliendo de curva">Acel. suave: --%</span>
+            <span class="coach-pill" id="coachUndercutVal" title="Ventana de undercut/overcut en carrera">Undercut: N/A</span>
+          </div>
+          <div class="reality-notes" id="realityNotes">Dile por voz el circuito y el modo (ej. "Vamos a Monza en contrarreloj" o "Grand Prix en Brasil") para configurarlo automáticamente.</div>
         </div>
       </section>
 
@@ -353,12 +359,16 @@
             <div class="radio-switches">
               <button class="btn btn-small btn-secondary" id="muteBtn">Mic: ON</button>
               <button class="btn btn-small btn-ghost" id="stopVoiceBtn" title="Silencia al ingeniero de inmediato">Callar</button>
-              <label class="switch-label" title="Ajusta para que el ruido del volante o motor no dispare el micrófono">
-                <span>Umbral</span>
-                <input type="range" id="vadSlider" min="0.01" max="0.08" step="0.005" value="0.025" style="width:52px" />
+              <label class="switch-label" title="Volumen de voz de la ingeniera">
+                <span>Vol</span>
+                <input type="range" id="volSlider" min="0.2" max="1.2" step="0.05" value="0.85" style="width:46px" />
               </label>
-              <label class="switch-label">
-                <input type="checkbox" id="radioFxToggle" checked />
+              <label class="switch-label" title="Ajusta para que el ruido del volante o motor no dispare el micrófono">
+                <span>Mic</span>
+                <input type="range" id="vadSlider" min="0.01" max="0.08" step="0.005" value="0.025" style="width:44px" />
+              </label>
+              <label class="switch-label" title="Filtro suave tipo radio (desactivado = voz clara y natural)">
+                <input type="checkbox" id="radioFxToggle" />
                 <span>FX</span>
               </label>
               <label class="switch-label">
@@ -369,10 +379,11 @@
           </div>
 
           <div class="quick-prompts">
+            <button class="chip" data-prompt="Analiza mi manejo: frenada, trail-braking, suavidad de acelerador, consistencia y dónde puedo ganar tiempo ya.">Coaching Manejo</button>
             <button class="chip" data-prompt="¿Cómo voy comparado con la telemetría real de F1 en este circuito y en qué sector pierdo tiempo?">Vs F1 Real</button>
             <button class="chip" data-prompt="¿Cómo están mis neumáticos, temperaturas y vueltas restantes de vida?">Gomas</button>
+            <button class="chip" data-prompt="¿Cuándo es nuestra ventana de boxes y tenemos undercut viable?">Boxes / Undercut</button>
             <button class="chip" data-prompt="¿Cómo viene el clima y la lluvia?">Clima</button>
-            <button class="chip" data-prompt="¿Cuándo es nuestra ventana de boxes y qué conviene por el tiempo de pit lane?">Boxes</button>
             <button class="chip" data-prompt="Dame diferencias con el de delante y el de detrás.">Rivales</button>
             <button class="chip" data-prompt="¿Cómo vamos de combustible y batería ERS?">Fuel/ERS</button>
             <button class="chip" data-prompt="Revisa si tengo daños en el coche.">Daños</button>
@@ -381,7 +392,7 @@
           <div class="transcript-box" id="transcriptBox">
             <div class="msg system">
               <span class="msg-meta">MURO DE BOXES</span>
-              <p>Listo en el muro. Configura tu API Key en <b>Ajustes</b> y pulsa <b>Conectar Radio IA</b>.</p>
+              <p>Listo en el muro. Al iniciar puedes decir por voz: <b>"Vamos a Monza en contrarreloj"</b> o <b>"Grand Prix en Brasil"</b> y cargaré el circuito y sus opciones automáticamente.</p>
             </div>
           </div>
 
@@ -415,20 +426,44 @@
 
         <div class="field-row">
           <label class="field">
-            <span>Nombre del Ingeniero</span>
+            <span>Nombre de la Ingeniera</span>
             <input type="text" id="engineerNameInput" value="Marco" />
           </label>
           <label class="field">
-            <span>Voz de Radio</span>
+            <span>Voz Nativa (Modo LIVE)</span>
             <select id="voiceSelect">
-              <option value="Charon">Charon (Masculina firme · Recomendada)</option>
+              <option value="Aoede">Aoede (Femenina cálida · Recomendada)</option>
+              <option value="Kore">Kore (Femenina clara y profesional)</option>
+              <option value="Charon">Charon (Masculina firme)</option>
               <option value="Fenrir">Fenrir (Masculina grave)</option>
               <option value="Puck">Puck (Masculina ágil)</option>
-              <option value="Kore">Kore (Femenina clara)</option>
-              <option value="Aoede">Aoede (Femenina cálida)</option>
             </select>
           </label>
         </div>
+
+        <label class="field">
+          <span>Voz Femenina Neural Realista (Modo ECO · 0 tokens extra)</span>
+          <div class="copy-row">
+            <select id="ecoVoiceSelect" style="flex:1;">
+              <option value="es-MX-DaliaNeural">Dalia (México · Cálida y realista · Recomendada)</option>
+              <option value="es-MX-MarinaNeural">Marina (México · Clara y natural)</option>
+              <option value="es-ES-ElviraNeural">Elvira (España · Profesional F1)</option>
+              <option value="es-CO-SalomeNeural">Salomé (Colombia · Suave y expresiva)</option>
+              <option value="es-AR-ElenaNeural">Elena (Argentina · Natural)</option>
+              <option value="es-US-PalomaNeural">Paloma (Latinoamérica · Clara)</option>
+            </select>
+            <button type="button" class="btn btn-small btn-secondary" id="testVoiceBtn">Probar Voz</button>
+          </div>
+        </label>
+
+        <label class="field">
+          <span>Personalidad y Estilo de Comentarios</span>
+          <select id="personalitySelect">
+            <option value="dynamic">Dinámica Adaptativa (Mixta según el momento · Recomendada)</option>
+            <option value="pro">Profesional F1 (Muro clásico, precisa y técnica)</option>
+            <option value="streamer">Divertida / Modo Stream (Carismática, expresiva y con chispa)</option>
+          </select>
+        </label>
 
         <div class="field-row">
           <label class="field">

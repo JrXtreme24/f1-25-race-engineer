@@ -1,8 +1,10 @@
 // Dual-Engine F1 25 Race Engineer AI:
-// 1) "eco"  -> Ultra-low-token REST mode using gemini-3.5-flash-lite + browser Spanish voice (15-25x longer battery/quota!)
+// 1) "eco"  -> Ultra-low-token REST mode using gemini-3.5-flash-lite + neural female Spanish voice (15-25x longer quota!)
 // 2) "live" -> Optimized Gemini 3.8 Live native voice with aggressive sliding-window compression & compact tools
 import { EventEmitter } from 'events';
 import { GoogleGenAI, Modality } from '@google/genai';
+import { parseVoiceCircuitAndMode, getModeCapabilitiesBrief } from '../f1/circuits.js';
+import { getPersonalityStyle, detectRacingMood, extractOpener } from './personality.js';
 
 const ENGINEER_TOOLS = [
   {
@@ -32,6 +34,27 @@ const ENGINEER_TOOLS = [
         parameters: { type: 'OBJECT', properties: {} },
       },
       {
+        name: 'get_driving_coach',
+        description: 'Coaching de manejo: puntaje de pilotaje (0-100), coasting en curvas (trail-braking), suavidad de acelerador, consistencia, racha limpia y calculadora de undercut/overcut.',
+        behavior: 'NON_BLOCKING',
+        parameters: { type: 'OBJECT', properties: {} },
+      },
+      {
+        name: 'set_circuit_and_mode',
+        description: 'Configura automáticamente el circuito a estudiar y el modo de sesión (contrarreloj, grand prix, clasificación o prácticas) cuando el piloto lo indica al inicio o cambia de pista.',
+        behavior: 'NON_BLOCKING',
+        parameters: {
+          type: 'OBJECT',
+          properties: {
+            requestText: {
+              type: 'STRING',
+              description: 'Frase del piloto indicando el circuito y/o modo, por ejemplo "Monza en modo contrarreloj" o "Grand Prix en Interlagos".',
+            },
+          },
+          required: ['requestText'],
+        },
+      },
+      {
         name: 'get_leaderboard',
         description: 'Top 8 clasificación actual con diferencias y compuestos.',
         behavior: 'NON_BLOCKING',
@@ -41,19 +64,28 @@ const ENGINEER_TOOLS = [
   },
 ];
 
-function buildSystemInstruction(engineerName = 'Marco', circuitBrief = '') {
-  return `Eres ${engineerName}, ingeniero de carrera F1 por radio en español (estilo GP/Bono) para EA Sports F1 25.
-REGLAS ESTRICTAS:
-- Máximo 1-2 frases cortas y directas (10-30 palabras) porque el piloto va a 300 km/h.
-- Usa jerga real de radio F1: "Copiado", "Box, box", "Delta positivo", "Lift and coast", "Ventana de undercut", "Aire limpio".
-- Usa SIEMPRE los datos reales de telemetría y compáralos con la referencia real de F1 cuando ayude al piloto (ritmo vs F1 real, sectores, temperatura óptima, pérdida en boxes). Nunca inventes cifras.
-- Ante [ALERTA], avisa directo al piloto sin mencionar etiquetas técnicas.
+function buildSystemInstruction(engineerName = 'Marco', circuitBrief = '', personalityId = 'dynamic', recentOpeners = []) {
+  const style = getPersonalityStyle(personalityId);
+  const openerRule = recentOpeners.length
+    ? `- ANTI-REPETICIÓN ESTRICTA: NO empieces tu frase igual que tus últimos mensajes (${recentOpeners.map((o) => `"${o}"`).join(', ')}). Varía tu arranque, ritmo y expresiones cada vez; evita empezar siempre con "Copiado".`
+    : '- ANTI-REPETICIÓN: Varía tus arranques y vocabulario en cada intervención; no empieces siempre con "Copiado".';
+
+  return `Eres ${engineerName}, ingeniera de carrera de Fórmula 1 hablando por radio en español natural, expresivo y humano para EA Sports F1 25.
+PERSONALIDAD: ${style.basePrompt}
+REGLAS DE RADIO:
+- En pista normal: máximo 1-2 frases cortas, naturales y con intención (12-30 palabras) porque el piloto va a 300 km/h.
+- Si hay [AUTO_SETUP_APLICADO] o te piden briefing de circuito: puedes usar 2-3 frases ágiles (máximo 55 palabras) confirmando el circuito, el modo, la clave real del circuito y qué ayuda le darás en ese modo.
+- Habla en femenino cuando te refieras a ti misma ("lista", "atenta", "pendiente"). Usa jerga real de F1 con naturalidad solo cuando encaje ("Box, box", "Delta positivo", "Lift and coast", "Aire limpio", "Undercut", "Trail-braking").
+${openerRule}
+- Evita signos raros, listas con guiones, siglas excesivas o palabras en MAYÚSCULAS que suenen mal al leerse en voz alta; escribe tiempos de forma natural para hablar (ej. "uno veintitrés cero", "tres décimas").
+- Usa SIEMPRE los datos reales de telemetría y compáralos con la referencia real de F1 cuando ayude. Nunca inventes cifras.
+- Ante [ALERTA], avisa directo al piloto sin mencionar etiquetas técnicas ni el bloque [MOMENTO].
 - ADAPTA SIEMPRE TUS CONSEJOS AL MODO DE SESIÓN (dato MODO en telemetría):
-  * En CONTRARRELOJ (Cronometradas): NO existen paradas en boxes, desgaste, combustible, Safety Car ni rivales; el ERS es fijo. Enfócate SOLO en ritmo de vuelta rápida, sectores, frenadas, trazada y comparación contra la Pole real de F1.
-  * En CLASIFICACIÓN o LIBRES: enfócate en vuelta rápida, tráfico, temperatura óptima de gomas y límites de pista (no en estrategia de parada de carrera).
-  * En GRAND PRIX (Carrera / Sprint): modo ingeniero completo (ritmo, rivales, estrategia de boxes, desgaste, combustible, ERS, clima y Safety Car).
-- HABLA SOLO CUANDO TE HABLEN O ANTE UNA ALERTA REAL: nunca rellenes silencio ni sigas hablando si no te preguntaron.
-- COACHING DE PILOTAJE: cuando la telemetría lo muestre, di dónde pierde tiempo (sector contra su mejor vuelta), si trae la batería ERS llena sin usar (solo en Carrera/Grand Prix), si frena tarde en curvas lentas (frenar antes, acelerar temprano) y si encadena vueltas invalidadas o con errores grandes (vueltas limpias seguidas antes de buscar el límite). Una sola idea por mensaje, concreta y accionable.
+  * En CONTRARRELOJ (Cronometradas): NO existen boxes, desgaste, combustible, Safety Car ni rivales; el ERS es fijo. Enfócate SOLO en vuelta rápida, sectores, trail-braking/coasting, suavidad de acelerador, vueltas limpias y comparación contra la Pole real de F1.
+  * En CLASIFICACIÓN o LIBRES: vuelta rápida, tráfico, ventana térmica de gomas y límites de pista.
+  * En GRAND PRIX (Carrera / Sprint): ingeniera completa (ritmo, rivales, undercut/overcut, boxes, desgaste, combustible, ERS, clima, Safety Car y adelantamientos).
+- HABLA SOLO CUANDO TE HABLEN O ANTE UNA ALERTA REAL: nunca rellenes silencio.
+- COACHING DE PILOTAJE: cuando te pidan analizar manejo o la telemetría lo muestre, señala el dato más útil (sector lento, coasting alto = alargar trail-braking, acelerador brusco = dosificar salida, frenada tardía, racha limpia o undercut viable). Una o dos ideas concretas y accionables.
 ${circuitBrief ? `\nESTUDIO DEL CIRCUITO ACTUAL:\n${circuitBrief}` : ''}`;
 }
 
@@ -70,15 +102,19 @@ export class RaceEngineerAI extends EventEmitter {
 
     this.config = {
       apiKey: '',
-      radioEngine: 'eco', // 'eco' (gemini-3.5-flash-lite, ultra low tokens) | 'live' (gemini-3.8-live native audio)
+      radioEngine: 'eco', // 'eco' (gemini-3.5-flash-lite + neural voice, ultra low tokens) | 'live' (gemini-3.8-live native audio)
       model: 'gemini-3.8-live',
       ecoModel: 'gemini-3.5-flash-lite',
-      voiceName: 'Charon',
+      voiceName: 'Aoede', // Natural warm female voice for Gemini Live
+      ecoVoice: 'es-MX-DaliaNeural', // Studio-quality realistic female neural voice for Eco mode
+      personality: 'dynamic', // 'dynamic' | 'pro' | 'streamer'
       engineerName: 'Marco',
     };
 
     // Short sliding history for Eco mode (max 6 messages = 3 exchanges -> minimal prompt tokens!)
     this.ecoHistory = [];
+    this.recentOpeners = [];
+    this.lastMood = 'CRUISE_CONVERSATIONAL';
     this.ecoBusy = false;
     this.connectedAt = 0;
     this.lastProactiveAt = 0;
@@ -105,6 +141,9 @@ export class RaceEngineerAI extends EventEmitter {
       liveModel: this.config.model,
       ecoModel: this.config.ecoModel,
       voiceName: this.config.voiceName,
+      ecoVoice: this.config.ecoVoice,
+      personality: this.config.personality,
+      lastMood: this.lastMood,
       engineerName: this.config.engineerName,
       hasApiKey: Boolean(this.config.apiKey),
       tokenStats: { ...this.tokenStats },
@@ -133,7 +172,9 @@ export class RaceEngineerAI extends EventEmitter {
       radioEngine: options.radioEngine || this.config.radioEngine || 'eco',
       model: options.model || this.config.model || 'gemini-3.8-live',
       ecoModel: options.ecoModel || this.config.ecoModel || 'gemini-3.5-flash-lite',
-      voiceName: options.voiceName || this.config.voiceName || 'Charon',
+      voiceName: options.voiceName || this.config.voiceName || 'Aoede',
+      ecoVoice: options.ecoVoice || this.config.ecoVoice || 'es-MX-DaliaNeural',
+      personality: options.personality || this.config.personality || 'dynamic',
       engineerName: options.engineerName || this.config.engineerName || 'Marco',
     };
 
@@ -176,14 +217,15 @@ export class RaceEngineerAI extends EventEmitter {
     }
   }
 
-  async _ecoGenerate(userPrompt, recordAsDriver = false, driverDisplayText = '') {
+  async _ecoGenerate(userPrompt, recordAsDriver = false, driverDisplayText = '', meta = {}) {
     if (!this.connected || !this.ai) return;
     if (this.ecoBusy) return;
     this.ecoBusy = true;
     this.isSpeaking = true;
     this.emit('status', this.getStatus());
 
-    const lap = this.raceState.getSnapshot().driver.currentLap || 0;
+    const snap = this.raceState.getSnapshot();
+    const lap = snap.driver.currentLap || 0;
     if (recordAsDriver && driverDisplayText) {
       this.emit('transcript_final', {
         role: 'driver',
@@ -198,8 +240,22 @@ export class RaceEngineerAI extends EventEmitter {
       const liveCtx = this.raceState.getCompactContextSummary();
       const realityTool = this.raceState.getToolCircuitVsReality();
       const tyreTool = this.raceState.getToolTyresAndDamage();
+      const coachTool = this.raceState.getToolDrivingCoach();
+      const mood = detectRacingMood(snap, {
+        eventCategory: meta.eventCategory || '',
+        isAutoSetup: Boolean(meta.isAutoSetup),
+      });
+      this.lastMood = mood.id;
+      const style = getPersonalityStyle(this.config.personality);
 
-      const enrichedTurn = `[LIVE: ${liveCtx}]\n[GOMAS: ${tyreTool.goma} FL:${tyreTool.FL} FR:${tyreTool.FR} RL:${tyreTool.RL} RR:${tyreTool.RR} ${tyreTool.dmg}]\n[VS_REAL: deltaRitmo=${realityTool.deltaVsRitmoRealSeg ?? '-'}s, sectores=${JSON.stringify(realityTool.sectoresDeltaSeg)}, vel=${realityTool.tuVelPunta}/${realityTool.velPuntaReal}kmh, desg=${realityTool.tuDesgastePorVuelta}/${realityTool.desgasteRealPorVuelta}%v]\n${userPrompt}`;
+      const enrichedTurn = [
+        `[MOMENTO: ${mood.directive}]`,
+        `[LIVE: ${liveCtx}]`,
+        `[GOMAS: ${tyreTool.goma} FL:${tyreTool.FL} FR:${tyreTool.FR} RL:${tyreTool.RL} RR:${tyreTool.RR} ${tyreTool.dmg}]`,
+        `[COACH: Score:${coachTool.scoreManejo}/100 Coast:${coachTool.coastingCurvaPct}% AcelSuave:${coachTool.suavidadAceleradorPct}% Racha:${coachTool.rachaVueltasLimpias} Undercut:${coachTool.undercut.status} (${coachTool.undercut.detail}) Tip:${coachTool.consejoPrioritario}]`,
+        `[VS_REAL: deltaRitmo=${realityTool.deltaVsRitmoRealSeg ?? '-'}s, deltaPole=${realityTool.deltaVsPoleRealSeg ?? '-'}s, sectores=${JSON.stringify(realityTool.sectoresDeltaSeg)}, vel=${realityTool.tuVelPunta}/${realityTool.velPuntaReal}kmh, desg=${realityTool.tuDesgastePorVuelta}/${realityTool.desgasteRealPorVuelta}%v]`,
+        userPrompt,
+      ].join('\n');
 
       const contents = [
         ...this.ecoHistory.slice(-4), // Keep only last 2 exchanges (4 msgs) to keep prompt tiny!
@@ -210,9 +266,15 @@ export class RaceEngineerAI extends EventEmitter {
         model: this.config.ecoModel,
         contents,
         config: {
-          systemInstruction: buildSystemInstruction(this.config.engineerName, circuitBrief),
-          maxOutputTokens: 110,
-          temperature: 0.45,
+          systemInstruction: buildSystemInstruction(
+            this.config.engineerName,
+            circuitBrief,
+            this.config.personality,
+            this.recentOpeners
+          ),
+          maxOutputTokens: meta.isAutoSetup ? 175 : 120,
+          temperature: style.temperature,
+          topP: 0.92,
         },
       });
 
@@ -222,6 +284,12 @@ export class RaceEngineerAI extends EventEmitter {
       }
 
       if (replyText) {
+        const opener = extractOpener(replyText);
+        if (opener) {
+          this.recentOpeners.push(opener);
+          if (this.recentOpeners.length > 5) this.recentOpeners.shift();
+        }
+
         // Store compact versions in sliding history (without full telemetry dump)
         this.ecoHistory.push(
           { role: 'user', parts: [{ text: driverDisplayText || userPrompt.slice(0, 120) }] },
@@ -235,10 +303,16 @@ export class RaceEngineerAI extends EventEmitter {
           role: 'engineer',
           text: replyText,
           lap,
+          mood: mood.label,
           timestamp: Date.now(),
         });
-        // Tell browser to speak via low-latency Spanish TTS + F1 radio beep!
-        this.emit('tts_speak', { text: replyText });
+        // Speak via Studio Neural Female TTS with mood-matched prosody (rate + pitch)!
+        this.emit('tts_speak', {
+          text: replyText,
+          rate: mood.ttsRate,
+          pitch: mood.ttsPitch,
+          mood: mood.id,
+        });
       }
     } catch (err) {
       const msg = err?.message || String(err);
@@ -278,7 +352,16 @@ export class RaceEngineerAI extends EventEmitter {
           },
         },
         systemInstruction: {
-          parts: [{ text: buildSystemInstruction(this.config.engineerName, circuitBrief) }],
+          parts: [
+            {
+              text: buildSystemInstruction(
+                this.config.engineerName,
+                circuitBrief,
+                this.config.personality,
+                this.recentOpeners
+              ),
+            },
+          ],
         },
         tools: ENGINEER_TOOLS,
         inputAudioTranscription: {},
@@ -395,7 +478,7 @@ export class RaceEngineerAI extends EventEmitter {
       const responses = message.toolCall.functionCalls.map((call) => ({
         id: call.id,
         name: call.name,
-        response: this._executeTool(call.name),
+        response: this._executeTool(call.name, call.args || {}),
       }));
       try {
         this.session?.sendToolResponse({ functionResponses: responses });
@@ -469,7 +552,40 @@ export class RaceEngineerAI extends EventEmitter {
     }
   }
 
-  _executeTool(name) {
+  _applyVoiceSessionSetup(text) {
+    const detected = parseVoiceCircuitAndMode(text);
+    if (detected.trackId === null && !detected.mode) return null;
+
+    let profile = null;
+    let modeInfo = null;
+    if (detected.trackId !== null) {
+      profile = this.raceState.setStudiedTrack(detected.trackId);
+    }
+    if (detected.mode) {
+      modeInfo = this.raceState.setManualSessionMode(detected.mode);
+    }
+    const effectiveMode = this.raceState.getEffectiveSessionMode();
+    const effectiveModeLabel = this.raceState.getEffectiveSessionModeLabel();
+    const activeProfile = profile || this.raceState.getSnapshot().reality;
+
+    this.emit('session_configured', {
+      trackId: profile ? profile.id : null,
+      trackName: profile ? profile.name : activeProfile?.circuitName || null,
+      mode: modeInfo ? modeInfo.mode : null,
+      modeLabel: modeInfo ? modeInfo.label : effectiveModeLabel,
+    });
+
+    return {
+      profile,
+      modeInfo,
+      effectiveMode,
+      effectiveModeLabel,
+      brief: this.raceState.getActiveCircuitBrief(),
+      capabilities: getModeCapabilitiesBrief(effectiveMode === 'unknown' ? 'race' : effectiveMode),
+    };
+  }
+
+  _executeTool(name, args = {}) {
     switch (name) {
       case 'get_race_telemetry':
         return this.raceState.getToolRaceTelemetry();
@@ -479,6 +595,19 @@ export class RaceEngineerAI extends EventEmitter {
         return this.raceState.getToolWeatherAndStrategy();
       case 'get_circuit_vs_reality':
         return this.raceState.getToolCircuitVsReality();
+      case 'get_driving_coach':
+        return this.raceState.getToolDrivingCoach();
+      case 'set_circuit_and_mode': {
+        const applied = this._applyVoiceSessionSetup(args.requestText || '');
+        if (!applied) return { ok: false, msg: 'No reconocí el nombre del circuito o modo en esa frase.' };
+        return {
+          ok: true,
+          circuito: applied.profile?.name || 'Actual',
+          modo: applied.effectiveModeLabel,
+          estudio: applied.brief,
+          opcionesActivas: applied.capabilities,
+        };
+      }
       case 'get_leaderboard':
         return this.raceState.getToolLeaderboard();
       default:
@@ -515,8 +644,16 @@ export class RaceEngineerAI extends EventEmitter {
     if (!this.connected || !text?.trim()) return;
     const clean = text.trim();
 
+    // Auto-detect spoken/typed circuit & session mode (0 extra tokens!)
+    const autoSetup = this._applyVoiceSessionSetup(clean);
+    const setupDirective = autoSetup
+      ? `\n[AUTO_SETUP_APLICADO: Circuito=${autoSetup.profile?.name || 'actual'} | Modo=${autoSetup.effectiveModeLabel}. ${autoSetup.capabilities}. Confirma con energía que ya cargaste automáticamente el circuito y el modo, resume el dato clave real de F1 de esta pista (Pole/Ritmo y 1 curva o estrategia clave) y cuéntale brevemente en qué opciones le vas a ayudar en este modo.]`
+      : '';
+
     if (this.config.radioEngine === 'eco') {
-      await this._ecoGenerate(`Piloto por radio: "${clean}"`, true, clean);
+      await this._ecoGenerate(`Piloto por radio: "${clean}"${setupDirective}`, true, clean, {
+        isAutoSetup: Boolean(autoSetup),
+      });
       return;
     }
 
@@ -530,7 +667,7 @@ export class RaceEngineerAI extends EventEmitter {
     });
     const ctx = this.raceState.getCompactContextSummary();
     this.session.sendClientContent({
-      turns: [{ role: 'user', parts: [{ text: `[CTX:${ctx}] Piloto: "${clean}"` }] }],
+      turns: [{ role: 'user', parts: [{ text: `[CTX:${ctx}] Piloto: "${clean}"${setupDirective}` }] }],
       turnComplete: true,
     });
   }
@@ -545,10 +682,10 @@ export class RaceEngineerAI extends EventEmitter {
     if (this.isSpeaking && alert.priority !== 'critical') return;
 
     this.lastProactiveAt = now;
-    const prompt = `[ALERTA ${alert.priority.toUpperCase()}] ${alert.summary} Comunícalo ahora al piloto en 1 frase corta.`;
+    const prompt = `[ALERTA ${alert.priority.toUpperCase()}] ${alert.summary} Comunícalo ahora al piloto en 1 frase corta, natural y con el tono adecuado al momento.`;
 
     if (this.config.radioEngine === 'eco') {
-      await this._ecoGenerate(prompt, false);
+      await this._ecoGenerate(prompt, false, '', { eventCategory: alert.category });
       return;
     }
 
@@ -563,7 +700,9 @@ export class RaceEngineerAI extends EventEmitter {
     const profile = this.raceState.setStudiedTrack(trackId);
     if (!profile) return;
     const brief = this.raceState.getActiveCircuitBrief();
-    const prompt = `Haz un briefing pre-carrera conciso (máximo 3 frases) para ${profile.name} usando estos datos reales de F1: ${brief}. Menciona ritmo objetivo real, pérdida en boxes, desgaste/eje límite y 1 curva clave.`;
+    const modeLabel = this.raceState.getEffectiveSessionModeLabel();
+    const modeCaps = getModeCapabilitiesBrief(this.raceState.getEffectiveSessionMode());
+    const prompt = `[AUTO_SETUP_APLICADO] Haz un briefing pre-sesión dinámico (máximo 3 frases) para ${profile.name} en modo ${modeLabel} usando estos datos reales de F1: ${brief}. ${modeCaps} Menciona objetivo real, clave del circuito y qué opciones de ayuda activaste.`;
 
     if (!this.connected) {
       this.emit('log', {
@@ -574,7 +713,7 @@ export class RaceEngineerAI extends EventEmitter {
     }
 
     if (this.config.radioEngine === 'eco') {
-      await this._ecoGenerate(prompt, true, `Dame el briefing pre-carrera de ${profile.name}`);
+      await this._ecoGenerate(prompt, true, `Dame el briefing de ${profile.name}`, { isAutoSetup: true });
       return;
     }
 
