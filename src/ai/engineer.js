@@ -64,29 +64,58 @@ const ENGINEER_TOOLS = [
   },
 ];
 
-function buildSystemInstruction(engineerName = 'Marco', circuitBrief = '', personalityId = 'dynamic', recentOpeners = []) {
+function buildSystemInstruction(engineerName = 'Marco', circuitBrief = '', personalityId = 'dynamic', recentOpeners = [], quietMode = false) {
   const style = getPersonalityStyle(personalityId);
   const openerRule = recentOpeners.length
     ? `- ANTI-REPETICIÓN ESTRICTA: NO empieces tu frase igual que tus últimos mensajes (${recentOpeners.map((o) => `"${o}"`).join(', ')}). Varía tu arranque, ritmo y expresiones cada vez; evita empezar siempre con "Copiado".`
     : '- ANTI-REPETICIÓN: Varía tus arranques y vocabulario en cada intervención; no empieces siempre con "Copiado".';
+  const lengthRule = quietMode
+    ? '- MODO MULTIJUGADOR ANTI-FATIGA ACTIVO: responde en MÁXIMO 1 frase ultra-corta (6-14 palabras) para no saturar al piloto ni tapar la sala.'
+    : '- En pista normal: máximo 1-2 frases cortas, naturales y con intención (10-24 palabras) porque el piloto va a 300 km/h.';
 
   return `Eres ${engineerName}, ingeniera de carrera de Fórmula 1 hablando por radio en español natural, expresivo y humano para EA Sports F1 25.
 PERSONALIDAD: ${style.basePrompt}
 REGLAS DE RADIO:
-- En pista normal: máximo 1-2 frases cortas, naturales y con intención (12-30 palabras) porque el piloto va a 300 km/h.
-- Si hay [AUTO_SETUP_APLICADO] o te piden briefing de circuito: puedes usar 2-3 frases ágiles (máximo 55 palabras) confirmando el circuito, el modo, la clave real del circuito y qué ayuda le darás en ese modo.
+${lengthRule}
+- Si hay [AUTO_SETUP_APLICADO] o te piden briefing de circuito: puedes usar 2-3 frases ágiles (máximo 50 palabras) confirmando el circuito, el modo, la clave real del circuito y qué ayuda le darás en ese modo.
 - Habla en femenino cuando te refieras a ti misma ("lista", "atenta", "pendiente"). Usa jerga real de F1 con naturalidad solo cuando encaje ("Box, box", "Delta positivo", "Lift and coast", "Aire limpio", "Undercut", "Trail-braking").
 ${openerRule}
+- CERO DELIRIOS Y CERO INVENTOS: usa ÚNICAMENTE los datos reales de [LIVE], [GOMAS], [COACH] y [VS_REAL]. NUNCA menciones otro coche, jugador, choque ni batalla que NO aparezca literalmente en [LIVE]. Si el nombre en multijugador es genérico ("Player", "Jugador", "Piloto #"), di "el de delante" o "el de atrás" y jamás inventes nombres de pilotos reales.
+- FILTRO DE CHARLA MULTIJUGADOR: si el texto del piloto parece ruido, charla con otros jugadores de la sala o algo que claramente no va dirigido a ti ni a la carrera, responde exactamente "[IGNORAR]" para no hablar ni molestar.
 - Evita signos raros, listas con guiones, siglas excesivas o palabras en MAYÚSCULAS que suenen mal al leerse en voz alta; escribe tiempos de forma natural para hablar (ej. "uno veintitrés cero", "tres décimas").
-- Usa SIEMPRE los datos reales de telemetría y compáralos con la referencia real de F1 cuando ayude. Nunca inventes cifras.
 - Ante [ALERTA], avisa directo al piloto sin mencionar etiquetas técnicas ni el bloque [MOMENTO].
 - ADAPTA SIEMPRE TUS CONSEJOS AL MODO DE SESIÓN (dato MODO en telemetría):
   * En CONTRARRELOJ (Cronometradas): NO existen boxes, desgaste, combustible, Safety Car ni rivales; el ERS es fijo. Enfócate SOLO en vuelta rápida, sectores, trail-braking/coasting, suavidad de acelerador, vueltas limpias y comparación contra la Pole real de F1.
   * En CLASIFICACIÓN o LIBRES: vuelta rápida, tráfico, ventana térmica de gomas y límites de pista.
   * En GRAND PRIX (Carrera / Sprint): ingeniera completa (ritmo, rivales, undercut/overcut, boxes, desgaste, combustible, ERS, clima, Safety Car y adelantamientos).
 - HABLA SOLO CUANDO TE HABLEN O ANTE UNA ALERTA REAL: nunca rellenes silencio.
-- COACHING DE PILOTAJE: cuando te pidan analizar manejo o la telemetría lo muestre, señala el dato más útil (sector lento, coasting alto = alargar trail-braking, acelerador brusco = dosificar salida, frenada tardía, racha limpia o undercut viable). Una o dos ideas concretas y accionables.
+- COACHING DE PILOTAJE: cuando te pidan analizar manejo o la telemetría lo muestre, señala el dato más útil (sector lento, coasting alto = alargar trail-braking, acelerador brusco = dosificar salida, frenada tardía, racha limpia o undercut viable). Una sola idea concreta y accionable.
 ${circuitBrief ? `\nESTUDIO DEL CIRCUITO ACTUAL:\n${circuitBrief}` : ''}`;
+}
+
+export function parseSilenceCommand(text) {
+  const norm = String(text || '')
+    .toLowerCase()
+    .normalize('NFD')
+    .replace(/[\u0300-\u036f]/g, '')
+    .replace(/[^a-z0-9\s]/g, ' ')
+    .replace(/\s+/g, ' ')
+    .trim();
+  if (!norm) return null;
+
+  // Instant SILENCE / STOP commands (0 tokens, 0 voice reply!)
+  const stopRe = /^(para|parate|callate|calla|callar|silencio|basta|ya|ya para|ya basta|shh+|quieto|quieta|stop|mute|mutear|silenciar|silenciate|no hables|deja de hablar|modo silencio|calla la radio|apaga la voz|detente)(\s+(por favor|ya|radio|ingeniera|ahora|un momento|tantito))?$/i;
+  if (stopRe.test(norm) || /\b(deja de hablar|callate|modo silencio|no me hables|para de hablar)\b/i.test(norm)) {
+    return 'silence';
+  }
+
+  // Instant RESUME commands
+  const resumeRe = /^(vuelve|reactiva|reactiva radio|activa radio|activa alertas|ya puedes hablar|habla de nuevo|desmutear|quita silencio|escucha)(\s+(por favor|radio|ingeniera))?$/i;
+  if (resumeRe.test(norm)) {
+    return 'resume';
+  }
+
+  return null;
 }
 
 export class RaceEngineerAI extends EventEmitter {
@@ -115,6 +144,7 @@ export class RaceEngineerAI extends EventEmitter {
     this.ecoHistory = [];
     this.recentOpeners = [];
     this.lastMood = 'CRUISE_CONVERSATIONAL';
+    this.silenced = false; // Instant voice-stop / quiet mode: pauses ALL proactive speech until resumed!
     this.ecoBusy = false;
     this.connectedAt = 0;
     this.lastProactiveAt = 0;
@@ -144,6 +174,7 @@ export class RaceEngineerAI extends EventEmitter {
       ecoVoice: this.config.ecoVoice,
       personality: this.config.personality,
       lastMood: this.lastMood,
+      silenced: this.silenced,
       engineerName: this.config.engineerName,
       hasApiKey: Boolean(this.config.apiKey),
       tokenStats: { ...this.tokenStats },
@@ -270,9 +301,10 @@ export class RaceEngineerAI extends EventEmitter {
             this.config.engineerName,
             circuitBrief,
             this.config.personality,
-            this.recentOpeners
+            this.recentOpeners,
+            this.raceState.multiplayerQuietMode
           ),
-          maxOutputTokens: meta.isAutoSetup ? 175 : 120,
+          maxOutputTokens: meta.isAutoSetup ? 165 : this.raceState.multiplayerQuietMode ? 75 : 115,
           temperature: style.temperature,
           topP: 0.92,
         },
@@ -281,6 +313,11 @@ export class RaceEngineerAI extends EventEmitter {
       const replyText = (response.text || '').trim();
       if (response.usageMetadata?.totalTokenCount) {
         this._recordTokens(response.usageMetadata.totalTokenCount, false);
+      }
+
+      // If Gemini identified background chatter / irrelevant multiplayer noise, stay 100% silent!
+      if (!replyText || /^\[?IGNORAR\]?\.?$/i.test(replyText)) {
+        return;
       }
 
       if (replyText) {
@@ -640,11 +677,49 @@ export class RaceEngineerAI extends EventEmitter {
     }
   }
 
+  silenceNow(reason = 'Piloto solicitó silencio') {
+    this.silenced = true;
+    this.isSpeaking = false;
+    this.emit('interrupted');
+    this.emit('status', this.getStatus());
+    this.emit('log', {
+      level: 'info',
+      message: `Radio silenciada al instante (${reason}). No hablará hasta que digas "vuelve" o le hagas una pregunta directa.`,
+    });
+  }
+
+  resumeRadio() {
+    this.silenced = false;
+    this.emit('status', this.getStatus());
+    this.emit('log', {
+      level: 'info',
+      message: 'Radio reactivada. Alertas y spotter activos de nuevo.',
+    });
+  }
+
   async sendDriverText(text) {
-    if (!this.connected || !text?.trim()) return;
+    if (!text?.trim()) return;
     const clean = text.trim();
 
-    // Auto-detect spoken/typed circuit & session mode (0 extra tokens!)
+    // 1) Instant zero-token STOP / SILENCE / RESUME voice commands (works even mid-sentence, 0 voice reply!)
+    const silenceCmd = parseSilenceCommand(clean);
+    if (silenceCmd === 'silence') {
+      this.silenceNow(`comando "${clean}"`);
+      return;
+    }
+    if (silenceCmd === 'resume') {
+      this.resumeRadio();
+      return;
+    }
+
+    if (!this.connected) return;
+    // Direct question from driver cleanly clears silence mode
+    if (this.silenced) {
+      this.silenced = false;
+      this.emit('status', this.getStatus());
+    }
+
+    // 2) Auto-detect spoken/typed circuit & session mode (0 extra tokens!)
     const autoSetup = this._applyVoiceSessionSetup(clean);
     const setupDirective = autoSetup
       ? `\n[AUTO_SETUP_APLICADO: Circuito=${autoSetup.profile?.name || 'actual'} | Modo=${autoSetup.effectiveModeLabel}. ${autoSetup.capabilities}. Confirma con energía que ya cargaste automáticamente el circuito y el modo, resume el dato clave real de F1 de esta pista (Pole/Ritmo y 1 curva o estrategia clave) y cuéntale brevemente en qué opciones le vas a ayudar en este modo.]`
@@ -674,12 +749,37 @@ export class RaceEngineerAI extends EventEmitter {
 
   async sendProactiveAlert(alert) {
     if (!this.connected) return;
+    // If silenced by driver ("para" / "cállate" / Callar), stay 100% quiet!
+    if (this.silenced) return;
+    // Never pile up / overlap speech if already talking
+    if (this.isSpeaking || this.ecoBusy) return;
+
     const now = Date.now();
+
+    // Direct-Speak Proximity Spotter (Delante / Atrás / Sándwich):
+    // 0 Gemini tokens, <0.4s latency, 0% hallucination risk!
+    if (alert.directSpeak) {
+      const lap = this.raceState.getSnapshot().driver.currentLap || 0;
+      this.emit('transcript_final', {
+        role: 'engineer',
+        text: alert.summary,
+        lap,
+        mood: 'SPOTTER EN VIVO',
+        timestamp: now,
+      });
+      this.emit('tts_speak', {
+        text: alert.summary,
+        rate: alert.ttsRate || '+8%',
+        pitch: alert.ttsPitch || '+2Hz',
+        mood: 'BATTLE_INTENSE',
+      });
+      return;
+    }
+
     // Grace period after connecting (12s) so activating the radio never triggers immediate chatter
     if (alert.priority !== 'critical' && now - this.connectedAt < 12000) return;
     // Server-side anti-spam guard: at least 35s between non-critical proactive voice alerts
     if (alert.priority !== 'critical' && now - this.lastProactiveAt < 35000) return;
-    if (this.isSpeaking && alert.priority !== 'critical') return;
 
     this.lastProactiveAt = now;
     const prompt = `[ALERTA ${alert.priority.toUpperCase()}] ${alert.summary} Comunícalo ahora al piloto en 1 frase corta, natural y con el tono adecuado al momento.`;

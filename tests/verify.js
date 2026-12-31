@@ -6,6 +6,7 @@ import { F125TelemetrySimulator } from '../src/f1/simulator.js';
 import { PACKET_IDS } from '../src/f1/constants.js';
 import { listAllCircuits, getCircuitProfile, parseVoiceCircuitAndMode, getModeCapabilitiesBrief } from '../src/f1/circuits.js';
 import { detectRacingMood, extractOpener, getPersonalityStyle } from '../src/ai/personality.js';
+import { parseSilenceCommand } from '../src/ai/engineer.js';
 
 console.log('1) Testing F1 25 Real Circuit Database...');
 const circuits = listAllCircuits();
@@ -338,6 +339,101 @@ console.log('10) Testing Advanced Driving Coach (Coasting, Throttle Smoothness, 
   adv.ingestPacket(lapAdv({ currentLapNum: 3, lastLapTimeInMS: 81900, sector1TimeMS: 26800, sector2TimeMS: 27800, carPosition: 4 }));
   assert.ok(advAlerts.some((a) => a.category === 'new_pb'), 'Personal Best celebration alert must fire');
   console.log(`   OK: Driving coach (score=${snapAdv.drivingCoach.score}, coast=${snapAdv.drivingCoach.coastingPct}%, smooth=${snapAdv.drivingCoach.throttleSmoothnessPct}%) & PB alert verified.`);
+}
+
+console.log('11) Testing Instant Voice Silence Commands & Front/Rear/Both Proximity Spotter...');
+{
+  // Voice silence/stop commands
+  assert.equal(parseSilenceCommand('para'), 'silence');
+  assert.equal(parseSilenceCommand('Cállate por favor'), 'silence');
+  assert.equal(parseSilenceCommand('deja de hablar'), 'silence');
+  assert.equal(parseSilenceCommand('silencio'), 'silence');
+  assert.equal(parseSilenceCommand('vuelve'), 'resume');
+  assert.equal(parseSilenceCommand('¿Cómo están las gomas?'), null);
+
+  // Proximity Spotter (Ahead, Behind, Both) + filtering out pitted/DNF cars
+  const sp = new RaceStateManager();
+  sp.setManualSessionMode('race');
+  const spAlerts = [];
+  sp.on('proactive_alert', (a) => spAlerts.push(a));
+
+  const spHdr = { packetFormat: 2026, playerCarIndex: 1, sessionUID: 5151 };
+  sp.ingestPacket({
+    type: 'participants',
+    data: {
+      header: spHdr,
+      participants: [
+        { carIndex: 0, name: 'Player', teamId: 2 },
+        { carIndex: 1, name: 'TuPiloto', teamId: 1 },
+        { carIndex: 2, name: 'Lando Norris', teamId: 8 },
+      ],
+    },
+  });
+  sp.ingestPacket({
+    type: 'carTelemetry',
+    data: {
+      header: spHdr,
+      carTelemetryData: [
+        { carIndex: 0, speed: 240, throttle: 1, brake: 0, tyresInnerTemperature: [95, 95, 95, 95], tyresSurfaceTemperature: [95, 95, 95, 95], tyresPressure: [22, 22, 22, 22], brakesTemperature: [400, 400, 400, 400] },
+        { carIndex: 1, speed: 245, throttle: 1, brake: 0, tyresInnerTemperature: [95, 95, 95, 95], tyresSurfaceTemperature: [95, 95, 95, 95], tyresPressure: [22, 22, 22, 22], brakesTemperature: [400, 400, 400, 400] },
+        { carIndex: 2, speed: 248, throttle: 1, brake: 0, tyresInnerTemperature: [95, 95, 95, 95], tyresSurfaceTemperature: [95, 95, 95, 95], tyresPressure: [22, 22, 22, 22], brakesTemperature: [400, 400, 400, 400] },
+      ],
+    },
+  });
+
+  // Case A: Rival behind very close (0.5s), ahead far (3.2s) -> spotter_behind
+  sp.ingestPacket({
+    type: 'lapData',
+    data: {
+      header: spHdr,
+      lapData: [
+        { carIndex: 0, carPosition: 2, currentLapNum: 4, deltaToCarInFrontMS: 1200, deltaToRaceLeaderMS: 1200, pitStatus: 0, resultStatus: 2, driverStatus: 4, numPitStops: 0, penalties: 0, cornerCuttingWarnings: 0 },
+        { carIndex: 1, carPosition: 3, currentLapNum: 4, deltaToCarInFrontMS: 3200, deltaToRaceLeaderMS: 4400, pitStatus: 0, resultStatus: 2, driverStatus: 4, numPitStops: 0, penalties: 0, cornerCuttingWarnings: 0 },
+        { carIndex: 2, carPosition: 4, currentLapNum: 4, deltaToCarInFrontMS: 500, deltaToRaceLeaderMS: 4900, pitStatus: 0, resultStatus: 2, driverStatus: 4, numPitStops: 0, penalties: 0, cornerCuttingWarnings: 0 },
+      ],
+    },
+  });
+  assert.equal(spAlerts.length, 1);
+  assert.equal(spAlerts[0].category, 'spotter_behind');
+  assert.equal(spAlerts[0].directSpeak, true);
+  assert.ok(spAlerts[0].summary.includes('5 décimas'));
+
+  // Case B: Reset cooldown & test BOTH close ahead (0.4s) AND behind (0.6s) -> spotter_both
+  sp.spotterState.lastAnyAt = 0;
+  sp.spotterState.behindActive = false;
+  sp.ingestPacket({
+    type: 'lapData',
+    data: {
+      header: spHdr,
+      lapData: [
+        { carIndex: 0, carPosition: 2, currentLapNum: 4, deltaToCarInFrontMS: 1200, deltaToRaceLeaderMS: 1200, pitStatus: 0, resultStatus: 2, driverStatus: 4, numPitStops: 0, penalties: 0, cornerCuttingWarnings: 0 },
+        { carIndex: 1, carPosition: 3, currentLapNum: 4, deltaToCarInFrontMS: 400, deltaToRaceLeaderMS: 1600, pitStatus: 0, resultStatus: 2, driverStatus: 4, numPitStops: 0, penalties: 0, cornerCuttingWarnings: 0 },
+        { carIndex: 2, carPosition: 4, currentLapNum: 4, deltaToCarInFrontMS: 600, deltaToRaceLeaderMS: 2200, pitStatus: 0, resultStatus: 2, driverStatus: 4, numPitStops: 0, penalties: 0, cornerCuttingWarnings: 0 },
+      ],
+    },
+  });
+  assert.equal(spAlerts.length, 2);
+  assert.equal(spAlerts[1].category, 'spotter_both');
+  assert.equal(spAlerts[1].directSpeak, true);
+
+  // Case C: Car ahead is in pits / retired (pitStatus=2) -> must NOT fire false spotter alert!
+  sp.spotterState.lastAnyAt = 0;
+  sp.spotterState.aheadActive = false;
+  sp.spotterState.behindActive = false;
+  sp.spotterState.bothActive = false;
+  sp.ingestPacket({
+    type: 'lapData',
+    data: {
+      header: spHdr,
+      lapData: [
+        { carIndex: 0, carPosition: 2, currentLapNum: 5, deltaToCarInFrontMS: 1200, deltaToRaceLeaderMS: 1200, pitStatus: 2, resultStatus: 2, driverStatus: 4, numPitStops: 1, penalties: 0, cornerCuttingWarnings: 0 },
+        { carIndex: 1, carPosition: 3, currentLapNum: 5, deltaToCarInFrontMS: 300, deltaToRaceLeaderMS: 1500, pitStatus: 0, resultStatus: 2, driverStatus: 4, numPitStops: 0, penalties: 0, cornerCuttingWarnings: 0 },
+        { carIndex: 2, carPosition: 4, currentLapNum: 5, deltaToCarInFrontMS: 3500, deltaToRaceLeaderMS: 5000, pitStatus: 0, resultStatus: 2, driverStatus: 4, numPitStops: 0, penalties: 0, cornerCuttingWarnings: 0 },
+      ],
+    },
+  });
+  assert.equal(spAlerts.length, 2, 'Pitted car ahead must not trigger false spotter alert');
+  console.log('   OK: Voice silence commands, direct 0-token front/rear/both spotter & pitted/DNF filtering verified.');
 }
 
 console.log('\nALL VERIFICATION TESTS PASSED!');

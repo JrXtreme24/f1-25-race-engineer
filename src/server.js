@@ -37,6 +37,8 @@ let runtimeConfig = {
   engineerName: process.env.ENGINEER_NAME || 'Marco',
   udpPort: UDP_PORT,
   proactiveEnabled: true,
+  spotterEnabled: true,
+  multiplayerQuietMode: false,
   alertMinPriority: 'high',
 };
 
@@ -179,6 +181,8 @@ const server = http.createServer(async (req, res) => {
         engineerName: runtimeConfig.engineerName,
         udpPort: runtimeConfig.udpPort,
         proactiveEnabled: runtimeConfig.proactiveEnabled,
+        spotterEnabled: runtimeConfig.spotterEnabled,
+        multiplayerQuietMode: runtimeConfig.multiplayerQuietMode,
         alertMinPriority: runtimeConfig.alertMinPriority,
       })
     );
@@ -212,6 +216,14 @@ const server = http.createServer(async (req, res) => {
       if (typeof body.proactiveEnabled === 'boolean') {
         runtimeConfig.proactiveEnabled = body.proactiveEnabled;
         raceState.proactiveEnabled = body.proactiveEnabled;
+      }
+      if (typeof body.spotterEnabled === 'boolean') {
+        runtimeConfig.spotterEnabled = body.spotterEnabled;
+        raceState.spotterEnabled = body.spotterEnabled;
+      }
+      if (typeof body.multiplayerQuietMode === 'boolean') {
+        runtimeConfig.multiplayerQuietMode = body.multiplayerQuietMode;
+        raceState.multiplayerQuietMode = body.multiplayerQuietMode;
       }
       if (body.alertMinPriority === 'medium' || body.alertMinPriority === 'high' || body.alertMinPriority === 'critical') {
         runtimeConfig.alertMinPriority = body.alertMinPriority;
@@ -532,6 +544,38 @@ wss.on('connection', (ws) => {
         case 'set_proactive':
           runtimeConfig.proactiveEnabled = Boolean(msg.enabled);
           raceState.proactiveEnabled = runtimeConfig.proactiveEnabled;
+          break;
+
+        case 'set_spotter':
+          runtimeConfig.spotterEnabled = Boolean(msg.enabled);
+          raceState.spotterEnabled = runtimeConfig.spotterEnabled;
+          broadcast({
+            type: 'log',
+            level: 'info',
+            message: runtimeConfig.spotterEnabled
+              ? 'Spotter de cercanía (delante/atrás) activado.'
+              : 'Spotter de cercanía desactivado.',
+          });
+          break;
+
+        case 'set_multiplayer_quiet':
+          runtimeConfig.multiplayerQuietMode = Boolean(msg.enabled);
+          raceState.multiplayerQuietMode = runtimeConfig.multiplayerQuietMode;
+          broadcast({
+            type: 'log',
+            level: 'info',
+            message: runtimeConfig.multiplayerQuietMode
+              ? 'Modo Multijugador Anti-Fatiga ACTIVADO: solo Spotter delante/atrás + emergencias críticas y respuestas ultra-cortas.'
+              : 'Modo Multijugador Anti-Fatiga desactivado: alertas completas restauradas.',
+          });
+          break;
+
+        case 'silence_radio':
+          engineer.silenceNow('botón Callar / volante');
+          break;
+
+        case 'resume_radio':
+          engineer.resumeRadio();
           break;
 
         case 'speaking_state':

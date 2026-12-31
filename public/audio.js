@@ -23,10 +23,11 @@ function base64ToInt16Array(base64) {
 }
 
 export class TeamRadioAudioEngine {
-  constructor({ onMicChunk, onSpeechEnd, onEcoTranscript, onSpeakingState, onLevel }) {
+  constructor({ onMicChunk, onSpeechEnd, onEcoTranscript, onInstantStop, onSpeakingState, onLevel }) {
     this.onMicChunk = onMicChunk;
     this.onSpeechEnd = onSpeechEnd;
     this.onEcoTranscript = onEcoTranscript;
+    this.onInstantStop = onInstantStop;
     this.onSpeakingState = onSpeakingState;
     this.onLevel = onLevel;
     this._lastDriverSpeaking = false;
@@ -57,6 +58,10 @@ export class TeamRadioAudioEngine {
     this.echoGuardUntil = 0;
     this.lastSpokenNorm = '';
     this.cachedSpanishVoice = null;
+
+    // Wake-word filter: prevents multiplayer lobby chat & in-game F1 engineer from triggering AI!
+    this.wakeWordEnabled = false;
+    this.engineerName = 'Marco';
 
     this.radioFxEnabled = false; // Default OFF: warm, clear natural voice without harsh tinny EQ
     this.volume = 0.85;
@@ -203,6 +208,28 @@ export class TeamRadioAudioEngine {
     return false;
   }
 
+  setWakeWord(enabled, engineerName = null) {
+    this.wakeWordEnabled = Boolean(enabled);
+    if (engineerName) this.engineerName = String(engineerName).trim();
+  }
+
+  _isStopPhrase(transcript) {
+    const norm = this._normalizeText(transcript);
+    if (!norm) return false;
+    return /^(para|parate|callate|calla|callar|silencio|basta|ya|ya para|ya basta|shh+|quieto|quieta|stop|mute|mutear|silenciar|silenciate|no hables|deja de hablar|modo silencio|detente)(\s+(por favor|ya|radio|ingeniera|ahora|un momento|tantito))?$/i.test(norm) ||
+      /\b(deja de hablar|callate|modo silencio|no me hables|para de hablar)\b/i.test(norm);
+  }
+
+  _matchesWakeWord(transcript) {
+    if (!this.wakeWordEnabled) return true;
+    const norm = this._normalizeText(transcript);
+    if (!norm) return false;
+    const nameNorm = this._normalizeText(this.engineerName || 'marco');
+    const triggers = ['radio', 'ingeniera', 'ingeniero', 'box', 'muro', 'vuelve', 'reactiva'];
+    if (nameNorm && nameNorm.length >= 2) triggers.unshift(nameNorm);
+    return triggers.some((w) => norm.includes(w));
+  }
+
   startEcoVoiceRecognition() {
     const SpeechRec = window.SpeechRecognition || window.webkitSpeechRecognition;
     if (!SpeechRec) {
@@ -217,15 +244,30 @@ export class TeamRadioAudioEngine {
     rec.maxAlternatives = 1;
 
     rec.onresult = (event) => {
-      if (this.micMuted || this.isSpeakingTts) return;
-      if (Date.now() < this.echoGuardUntil) return;
+      if (this.micMuted) return;
       if (this.pttMode && !this.pttActive) return;
 
       for (let i = event.resultIndex; i < event.results.length; i++) {
         if (event.results[i].isFinal) {
           const text = event.results[i][0]?.transcript?.trim();
-          if (!text || text.length < 3) continue;
+          if (!text || text.length < 2) continue;
+
+          // Instant STOP phrases bypass wake-word AND echo cooldown!
+          if (this._isStopPhrase(text)) {
+            this.interruptPlayback();
+            if (this.onInstantStop) this.onInstantStop(text);
+            continue;
+          }
+
+          if (this.isSpeakingTts || Date.now() < this.echoGuardUntil) continue;
+          if (text.length < 3) continue;
           if (this._isLikelySelfEcho(text)) continue;
+
+          // In Open-Mic + Wake-Word mode (Multiplayer), ignore lobby/game chatter without wake word!
+          if (!this.pttMode && this.wakeWordEnabled && !this._matchesWakeWord(text)) {
+            continue;
+          }
+
           if (this.onEcoTranscript) {
             this.onEcoTranscript(text);
           }
@@ -557,6 +599,7 @@ export class TeamRadioAudioEngine {
       }
     }
     this.isSpeakingTts = false;
+    this.echoGuardUntil = Date.now() + 300;
     for (const src of this.activeSources) {
       try {
         src.stop();
@@ -572,6 +615,13 @@ export class TeamRadioAudioEngine {
     }
     if (this.onSpeakingState) {
       this.onSpeakingState('engineer', false, 0);
+    }
+    if (this.ecoListening && this.recognition) {
+      setTimeout(() => {
+        if (this.ecoListening && !this.isSpeakingTts && this.recognition) {
+          try { this.recognition.start(); } catch {}
+        }
+      }, 350);
     }
   }
 }

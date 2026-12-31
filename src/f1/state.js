@@ -103,6 +103,8 @@ export class RaceStateManager extends EventEmitter {
       sessionTypeName: 'Sin sesión',
       sessionMode: 'unknown', // 'time_trial' | 'practice' | 'qualifying' | 'race' | 'unknown'
       sessionModeLabel: 'Sin sesión',
+      networkGame: false,
+      isSpectating: false,
       weather: 0,
       weatherName: 'Despejado',
       trackTemp: 0,
@@ -172,7 +174,20 @@ export class RaceStateManager extends EventEmitter {
     this.lastGlobalAlertAt = 0;
     this.globalAlertCooldownMs = 45000; // minimum 45s between non-critical proactive radio alerts
     this.proactiveEnabled = true;
+    this.spotterEnabled = true;
+    this.multiplayerQuietMode = false; // When true: only Spotter + critical emergencies (no chatty coaching)
     this.alertMinPriority = 'high'; // 'medium' | 'high' | 'critical' (default 'high' saves tokens!)
+
+    // Hysteresis state for Front / Rear / Sandwich Proximity Spotter (zero hallucinations, zero spam)
+    this.spotterState = {
+      aheadActive: false,
+      behindActive: false,
+      bothActive: false,
+      lastAheadAt: 0,
+      lastBehindAt: 0,
+      lastAnyAt: 0,
+      phraseIdx: 0,
+    };
   }
 
   setSource(source) {
@@ -198,10 +213,14 @@ export class RaceStateManager extends EventEmitter {
         const prevSource = this.source;
         const prevPriority = this.alertMinPriority;
         const prevProactive = this.proactiveEnabled;
+        const prevSpotter = this.spotterEnabled;
+        const prevMpQuiet = this.multiplayerQuietMode;
         this.reset();
         this.source = prevSource;
         this.alertMinPriority = prevPriority;
         this.proactiveEnabled = prevProactive;
+        this.spotterEnabled = prevSpotter;
+        this.multiplayerQuietMode = prevMpQuiet;
         this.lastPacketAt = Date.now();
       }
       this.sessionUID = header.sessionUID;
@@ -241,7 +260,8 @@ export class RaceStateManager extends EventEmitter {
 
   _canAlert(key, cooldownMs = 60000, priority = 'high') {
     if (!this.proactiveEnabled) return false;
-    if (this.session.gamePaused) return false;
+    if (this.session.gamePaused || this.session.isSpectating) return false;
+    if (this.multiplayerQuietMode && priority !== 'critical') return false;
     const now = Date.now();
     // Global anti-spam cooldown (only critical emergencies like SC/damage/red flag can bypass)
     if (priority !== 'critical' && this.lastGlobalAlertAt > 0 && now - this.lastGlobalAlertAt < this.globalAlertCooldownMs) {
@@ -319,6 +339,8 @@ export class RaceStateManager extends EventEmitter {
       sessionTypeName: resolvedTypeName,
       sessionMode: classified.mode,
       sessionModeLabel: classified.label,
+      networkGame: Boolean(d.networkGame),
+      isSpectating: Boolean(d.isSpectating),
       weather: d.weather,
       weatherName: WEATHER_LABELS[d.weather] || 'Desconocido',
       trackTemp: d.trackTemperature,
@@ -518,6 +540,9 @@ export class RaceStateManager extends EventEmitter {
       this.prevPosition = player.carPosition;
     }
 
+    // Real-time Front / Rear / Sandwich Proximity Spotter (direct zero-token TTS, zero hallucinations!)
+    this._checkProximitySpotter(player);
+
     // Penalties & Track limits (Race / Grand Prix only)
     if (this.isRaceMode() && player.penalties > this.prevState.penalties && this._canAlert('penalty', 30000, 'high')) {
       const added = player.penalties - this.prevState.penalties;
@@ -535,6 +560,172 @@ export class RaceStateManager extends EventEmitter {
       }
     }
     this.prevState.warnings = player.cornerCuttingWarnings;
+  }
+
+  // ---- Real-Time Proximity Spotter (Front, Rear & Both Close) ----
+  // Speaks directly via neural voice (0 Gemini tokens, <0.4s latency, 0% hallucination risk!)
+  _formatTenthsSpanish(sec) {
+    const tenths = Math.max(1, Math.round(sec * 10));
+    if (tenths === 1) return 'una décima';
+    if (tenths < 10) return `${tenths} décimas`;
+    return `${(tenths / 10).toFixed(1).replace('.', ' coma ')} segundos`;
+  }
+
+  _cleanRivalLabel(rival, fallback) {
+    if (!rival || !rival.name) return fallback;
+    const n = String(rival.name).trim();
+    if (!n || /^(player|jugador|piloto\s*#?\d*|driver\s*#?\d*|unknown|usuario)$/i.test(n)) {
+      return fallback;
+    }
+    // Keep only surname / short gamertag (max 18 chars) so spotter callout stays crisp
+    const parts = n.split(/\s+/);
+    const short = parts.length > 1 && n.length > 14 ? parts[parts.length - 1] : n;
+    return short.slice(0, 18);
+  }
+
+  _checkProximitySpotter(player) {
+    if (!this.spotterEnabled) return;
+    if (this.session.gamePaused || this.session.isSpectating) return;
+    if (this.isTimeTrial()) return;
+    if (!player || player.pitStatus !== 0 || player.carPosition <= 0) return;
+
+    // Must be moving at racing speed (avoid grid launch / pit / stopped car spam)
+    const tel = this.carTelemetry.get(this.playerCarIndex);
+    if (tel && tel.speed < 70) return;
+
+    const standings = this._getStandings();
+    const myIdx = standings.findIndex((r) => r.isPlayer);
+    if (myIdx < 0) return;
+
+    // Strictly find active on-track rivals immediately ahead and behind (ignore pitted / DNF / retired cars!)
+    const rawAhead = myIdx > 0 ? standings[myIdx - 1] : null;
+    const rawBehind = myIdx < standings.length - 1 ? standings[myIdx + 1] : null;
+
+    const aheadValid =
+      rawAhead &&
+      rawAhead.pitStatus === 0 &&
+      rawAhead.isActiveOnTrack &&
+      player.deltaToCarInFrontMS > 50 &&
+      player.deltaToCarInFrontMS < 120000;
+    const aheadGap = aheadValid ? player.deltaToCarInFrontMS / 1000 : null;
+
+    const behindValid =
+      rawBehind &&
+      rawBehind.pitStatus === 0 &&
+      rawBehind.isActiveOnTrack &&
+      rawBehind.gapToFrontSec > 0.05 &&
+      rawBehind.gapToFrontSec < 120;
+    const behindGap = behindValid ? rawBehind.gapToFrontSec : null;
+
+    const ss = this.spotterState;
+    const now = Date.now();
+
+    // Hysteresis thresholds: trigger tight, reset only once rival pulls away clearly
+    const AHEAD_TRIGGER = 0.72;
+    const AHEAD_RESET = 1.35;
+    const BEHIND_TRIGGER = 0.90;
+    const BEHIND_RESET = 1.55;
+    const MIN_ANY_GAP_MS = 10000; // never fire two spotter alerts within 10s
+    const REPEAT_SAME_MS = 26000; // if stuck in a DRS train, remind at most every 26s
+
+    if (aheadGap === null || aheadGap > AHEAD_RESET) ss.aheadActive = false;
+    if (behindGap === null || behindGap > BEHIND_RESET) ss.behindActive = false;
+    if (!ss.aheadActive || !ss.behindActive) ss.bothActive = false;
+
+    const isCloseAhead = aheadGap !== null && aheadGap <= AHEAD_TRIGGER;
+    const isCloseBehind = behindGap !== null && behindGap <= BEHIND_TRIGGER;
+
+    if (!isCloseAhead && !isCloseBehind) return;
+    if (now - ss.lastAnyAt < MIN_ANY_GAP_MS) return;
+
+    const pick = (arr) => {
+      ss.phraseIdx = (ss.phraseIdx + 1) % 1000;
+      return arr[ss.phraseIdx % arr.length];
+    };
+
+    // Priority 1: BOTH close ahead AND close behind (sandwich warning!)
+    if (isCloseAhead && isCloseBehind) {
+      const canFire = !ss.bothActive || now - ss.lastAnyAt >= REPEAT_SAME_MS;
+      if (canFire) {
+        ss.bothActive = true;
+        ss.aheadActive = true;
+        ss.behindActive = true;
+        ss.lastAnyAt = now;
+        ss.lastAheadAt = now;
+        ss.lastBehindAt = now;
+        const aTxt = this._formatTenthsSpanish(aheadGap);
+        const bTxt = this._formatTenthsSpanish(behindGap);
+        const text = pick([
+          `Atento, tráfico doble: rival pegado delante a ${aTxt} y otro atrás a ${bTxt}, protege tu línea.`,
+          `Cuidado, uno muy cerca adelante a ${aTxt} y otro encima atrás a ${bTxt}.`,
+          `Sándwich en pista: ${aTxt} delante y ${bTxt} detrás, frena limpio y cuida el interior.`,
+        ]);
+        this.emit('proactive_alert', {
+          priority: 'high',
+          category: 'spotter_both',
+          summary: text,
+          directSpeak: true,
+          ttsRate: '+9%',
+          ttsPitch: '+2Hz',
+          timestamp: now,
+        });
+      }
+      return;
+    }
+
+    // Priority 2: Close opponent BEHIND (safety / defense priority!)
+    if (isCloseBehind) {
+      const canFire = !ss.behindActive || now - ss.lastBehindAt >= REPEAT_SAME_MS;
+      if (canFire) {
+        ss.behindActive = true;
+        ss.lastAnyAt = now;
+        ss.lastBehindAt = now;
+        const bTxt = this._formatTenthsSpanish(behindGap);
+        const who = this._cleanRivalLabel(rawBehind, 'coche');
+        const namePart = who === 'coche' ? 'Coche atrás' : `${who} atrás`;
+        const text = pick([
+          `${namePart} muy cerca, a ${bTxt}. Vigila los espejos.`,
+          `Oponente encima por detrás a ${bTxt}, protege el interior.`,
+          `Cuidado atrás, ${who === 'coche' ? 'rival' : who} a ${bTxt}, puede intentar el ataque.`,
+        ]);
+        this.emit('proactive_alert', {
+          priority: 'high',
+          category: 'spotter_behind',
+          summary: text,
+          directSpeak: true,
+          ttsRate: '+9%',
+          ttsPitch: '+2Hz',
+          timestamp: now,
+        });
+      }
+      return;
+    }
+
+    // Priority 3: Very close opponent AHEAD (attack / slipstream / watch braking!)
+    if (isCloseAhead) {
+      const canFire = !ss.aheadActive || now - ss.lastAheadAt >= REPEAT_SAME_MS;
+      if (canFire) {
+        ss.aheadActive = true;
+        ss.lastAnyAt = now;
+        ss.lastAheadAt = now;
+        const aTxt = this._formatTenthsSpanish(aheadGap);
+        const who = this._cleanRivalLabel(rawAhead, 'el de delante');
+        const text = pick([
+          `Muy cerca de ${who}, a ${aTxt}. Prepara el adelantamiento.`,
+          `Pegado al de delante a ${aTxt}, ojo a su frenada y busca buena salida.`,
+          `Tienes a ${who} a solo ${aTxt}, listo para atacar en la siguiente recta.`,
+        ]);
+        this.emit('proactive_alert', {
+          priority: 'high',
+          category: 'spotter_ahead',
+          summary: text,
+          directSpeak: true,
+          ttsRate: '+8%',
+          ttsPitch: '+2Hz',
+          timestamp: now,
+        });
+      }
+    }
   }
 
   // Coaching after each completed lap: where time is lost vs personal-best
@@ -849,9 +1040,15 @@ export class RaceStateManager extends EventEmitter {
     const rows = [];
     for (const [idx, lap] of this.lapData.entries()) {
       if (!lap.carPosition || lap.carPosition === 0) continue;
+      // Filter out retired/DNF/DSQ/inactive slots (0=unset in mock/sim, 2=active on track, 3=finished)
+      const resStatus = lap.resultStatus ?? 2;
+      const isRetiredOrInactive = resStatus === 1 || resStatus === 4 || resStatus === 5 || resStatus === 6 || resStatus === 7;
+      if (isRetiredOrInactive && idx !== this.playerCarIndex) continue;
+
       const part = this.participants.get(idx);
       const status = this.carStatus.get(idx);
       const visual = status ? VISUAL_TYRE_COMPOUNDS[status.visualTyreCompound] : null;
+      const isActiveOnTrack = !isRetiredOrInactive && (lap.pitStatus || 0) === 0 && (lap.driverStatus ?? 4) !== 0;
       rows.push({
         carIndex: idx,
         isPlayer: idx === this.playerCarIndex,
@@ -866,6 +1063,8 @@ export class RaceStateManager extends EventEmitter {
         gapToLeaderSec: lap.deltaToRaceLeaderMS / 1000,
         pitStops: lap.numPitStops,
         pitStatus: lap.pitStatus,
+        resultStatus: resStatus,
+        isActiveOnTrack,
         penalties: lap.penalties,
         tyreCode: visual?.code || '?',
         tyreName: visual?.name || 'Desconocido',
@@ -985,13 +1184,13 @@ export class RaceStateManager extends EventEmitter {
       : 0;
 
     const mapCorner = (wIdx) => ({
-      wear: dmg ? Number(dmg.tyresWear[wIdx].toFixed(1)) : 0,
-      damage: dmg ? dmg.tyresDamage[wIdx] : 0,
-      blister: dmg ? dmg.tyreBlisters[wIdx] : 0,
-      surfaceTemp: tel ? tel.tyresSurfaceTemperature[wIdx] : 0,
-      innerTemp: tel ? tel.tyresInnerTemperature[wIdx] : 0,
-      pressure: tel ? Number(tel.tyresPressure[wIdx].toFixed(1)) : 0,
-      brakeTemp: tel ? tel.brakesTemperature[wIdx] : 0,
+      wear: dmg?.tyresWear ? Number((dmg.tyresWear[wIdx] || 0).toFixed(1)) : 0,
+      damage: dmg?.tyresDamage ? dmg.tyresDamage[wIdx] || 0 : 0,
+      blister: dmg?.tyreBlisters ? dmg.tyreBlisters[wIdx] || 0 : 0,
+      surfaceTemp: tel?.tyresSurfaceTemperature ? tel.tyresSurfaceTemperature[wIdx] || 0 : 0,
+      innerTemp: tel?.tyresInnerTemperature ? tel.tyresInnerTemperature[wIdx] || 0 : 0,
+      pressure: tel?.tyresPressure ? Number((tel.tyresPressure[wIdx] || 0).toFixed(1)) : 0,
+      brakeTemp: tel?.brakesTemperature ? tel.brakesTemperature[wIdx] || 0 : 0,
     });
 
     const isConnected = this.lastPacketAt > 0 && Date.now() - this.lastPacketAt < 4000;

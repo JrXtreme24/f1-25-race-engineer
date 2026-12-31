@@ -129,6 +129,9 @@
             <button class="sim-btn" data-sim="critical_tyres">Gomas Críticas</button>
             <button class="sim-btn" data-sim="low_fuel">Poco Combust.</button>
             <button class="sim-btn" data-sim="penalty">Penalización</button>
+            <button class="sim-btn" data-sim="rival_ahead">Rival Delante</button>
+            <button class="sim-btn" data-sim="rival_behind">Rival Atrás</button>
+            <button class="sim-btn" data-sim="rival_both">Ambos Cerca</button>
             <button class="sim-btn accent" data-sim="pit_fresh_tyres">Hacer Pit Stop</button>
             <button class="sim-btn" data-sim="reset">Reiniciar</button>
           </div>
@@ -358,14 +361,23 @@
             <button class="btn btn-ptt hidden" id="pttHoldBtn">MANTÉN PARA HABLAR (ESPACIO)</button>
             <div class="radio-switches">
               <button class="btn btn-small btn-secondary" id="muteBtn">Mic: ON</button>
-              <button class="btn btn-small btn-ghost" id="stopVoiceBtn" title="Silencia al ingeniero de inmediato">Callar</button>
+              <button class="btn btn-small btn-ghost" id="stopVoiceBtn" title="Calla al instante y silencia alertas (Tecla ESC o di 'para' / 'cállate')">Callar [ESC]</button>
+              <button class="btn btn-small btn-secondary" id="lobbyModeBtn" title="Modo Anti-Fatiga para Multijugador: activa Palabra Clave (ignora la sala y al ingeniero del juego), deja solo Spotter delante/atrás + críticas y respuestas ultra-cortas">Modo Lobby: OFF</button>
               <label class="switch-label" title="Volumen de voz de la ingeniera">
                 <span>Vol</span>
-                <input type="range" id="volSlider" min="0.2" max="1.2" step="0.05" value="0.85" style="width:46px" />
+                <input type="range" id="volSlider" min="0.2" max="1.2" step="0.05" value="0.80" style="width:44px" />
               </label>
               <label class="switch-label" title="Ajusta para que el ruido del volante o motor no dispare el micrófono">
                 <span>Mic</span>
-                <input type="range" id="vadSlider" min="0.01" max="0.08" step="0.005" value="0.025" style="width:44px" />
+                <input type="range" id="vadSlider" min="0.01" max="0.08" step="0.005" value="0.028" style="width:40px" />
+              </label>
+              <label class="switch-label" title="Avisa al instante cuando tienes un rival muy cerca delante o atrás (0 tokens)">
+                <input type="checkbox" id="spotterToggle" checked />
+                <span>Spotter</span>
+              </label>
+              <label class="switch-label" title="Solo escucha si dices su nombre, 'radio' o 'ingeniera' (evita que la sala multijugador la active)">
+                <input type="checkbox" id="wakeWordToggle" />
+                <span>Palabra Clave</span>
               </label>
               <label class="switch-label" title="Filtro suave tipo radio (desactivado = voz clara y natural)">
                 <input type="checkbox" id="radioFxToggle" />
@@ -491,6 +503,15 @@
           </select>
         </label>
 
+        <div class="field">
+          <span>Botones de tu Volante (MOZA / Gamepad · sin instalar nada)</span>
+          <div class="field-row">
+            <button type="button" class="btn btn-small btn-secondary" id="bindWheelPttBtn">Volante PTT: Sin asignar</button>
+            <button type="button" class="btn btn-small btn-secondary" id="bindWheelStopBtn">Volante Callar: Sin asignar</button>
+          </div>
+          <small id="wheelBindStatus">Haz clic en un botón arriba y presiona el botón deseado en tu volante MOZA para hablar o callar la radio sin soltar las manos.</small>
+        </div>
+
         <div class="modal-footer">
           <button type="button" class="btn btn-ghost" data-close="settingsModal">Cancelar</button>
           <button type="submit" class="btn btn-primary">Guardar Ajustes</button>
@@ -565,7 +586,10 @@
           <b>¿Usas SimHub + MOZA Pit House?</b> Deja SimHub recibiendo en <code>20777</code> y reenviando a MOZA en <code>20778</code>; en <b>SimHub → Games → F1 25 → Game Config → UDP Forwarding</b> agrega un segundo destino a IP <code>127.0.0.1</code> y puerto <code>20779</code>. Así este servidor solo escucha en <code>20779</code> sin tocar el <code>20777</code>.
         </p>
         <p class="tip-box">
-          <b>Consejo Pro:</b> Usa auriculares (headset) mientras juegas para que el micrófono no capte el sonido del motor ni la propia voz del ingeniero. Si juegas con altavoces, cambia la radio a modo <b>Push-to-Talk [Espacio]</b>.
+          <b>Sin dolor de cabeza en Multijugador (silenciar al ingeniero del juego):</b> En F1 25 entra a <b>Ajustes → Audio → Ingeniero de carrera</b> y pon <b>Frecuencia: Desactivado / Solo respuestas</b> y <b>Volumen de voz del ingeniero: 0</b>. Luego activa <b>Modo Lobby: ON</b> en este panel para que la IA ignore las voces de la sala y solo te hable si dices su nombre (o pulsas tu botón del volante MOZA) más el <b>Spotter delante/atrás</b>.
+        </p>
+        <p class="tip-box">
+          <b>Consejo Pro:</b> Usa auriculares (headset) mientras juegas para que el micrófono no capte el sonido del motor ni la propia voz del ingeniero. Si quieres callarla en cualquier instante, di <b>"para"</b> o <b>"cállate"</b>, pulsa <b>ESC</b> o asigna un botón en tu volante MOZA en <b>Ajustes</b>.
         </p>
         <div class="modal-footer">
           <button type="button" class="btn btn-primary" data-close="guideModal">Entendido</button>

@@ -15,6 +15,7 @@ let aiStatus = {
 };
 let simRunning = false;
 let currentUdpPort = 20779;
+let mpLobbyNotified = false;
 let driverLevel = 0;
 let engineerLevel = 0;
 let liveDeltaEl = { driver: null, engineer: null };
@@ -34,6 +35,12 @@ const audioEngine = new TeamRadioAudioEngine({
   onEcoTranscript: (spokenText) => {
     if (ws?.readyState === 1 && aiStatus.connected && aiStatus.radioEngine === 'eco') {
       ws.send(JSON.stringify({ type: 'driver_text', text: spokenText }));
+    }
+  },
+  onInstantStop: (phrase) => {
+    audioEngine.interruptPlayback();
+    if (ws?.readyState === 1) {
+      ws.send(JSON.stringify({ type: 'driver_text', text: phrase || 'para' }));
     }
   },
   onSpeakingState: (role, active, level) => {
@@ -173,6 +180,9 @@ async function loadConfig() {
     $('alertPrioritySelect').value = cfg.alertMinPriority || 'high';
     $('modelSelect').value = cfg.model || 'gemini-3.8-live';
     $('proactiveToggle').checked = cfg.proactiveEnabled !== false;
+    if ($('spotterToggle')) $('spotterToggle').checked = cfg.spotterEnabled !== false;
+    updateLobbyModeUi(Boolean(cfg.multiplayerQuietMode));
+    audioEngine.setWakeWord($('wakeWordToggle')?.checked || false, cfg.engineerName || 'Marco');
     $('engineerTitle').textContent = `${cfg.engineerName || 'Marco'} · Ingeniero de Carrera`;
     $('engineerAvatar').textContent = (cfg.engineerName || 'M')[0].toUpperCase();
 
@@ -282,8 +292,14 @@ function updateAiStatus(status) {
 
   btn.disabled = status.connecting;
   const engName = status.engineerName || 'Marco';
+  audioEngine.setWakeWord($('wakeWordToggle')?.checked || false, engName);
   $('engineerTitle').textContent = `${engName} · Ingeniero de Carrera`;
   avatar.textContent = engName[0].toUpperCase();
+  const stopBtn = $('stopVoiceBtn');
+  if (stopBtn) {
+    stopBtn.textContent = status.silenced ? 'Reactivar Voz' : 'Callar [ESC]';
+    stopBtn.classList.toggle('active', Boolean(status.silenced));
+  }
   const textInput = $('textRadioInput');
   if (textInput) {
     textInput.placeholder = `Escribe por radio a ${engName} (Enter para enviar)...`;
@@ -301,7 +317,11 @@ function updateAiStatus(status) {
   } else if (status.connected) {
     btn.textContent = 'Desconectar Radio';
     btn.classList.add('connected');
-    if (status.isSpeaking) {
+    if (status.silenced) {
+      $('aiPillText').textContent = 'Radio Silenciada (di "vuelve")';
+      $('radioStateText').textContent = 'SILENCIADA · Di "vuelve", haz una pregunta o pulsa Reactivar Voz';
+      $('waveBadge').textContent = 'SILENCIADA';
+    } else if (status.isSpeaking) {
       pill.classList.add('speaking');
       avatar.classList.add('speaking');
       $('aiPillText').textContent = `${status.engineerName} transmitiendo...`;
@@ -309,13 +329,14 @@ function updateAiStatus(status) {
       $('waveBadge').textContent = 'TRANSMITIENDO';
     } else {
       pill.classList.add('live');
+      const wakeInfo = audioEngine.wakeWordEnabled ? ` · Di "${engName}" o "Radio"` : '';
       $('aiPillText').textContent = isEco ? 'Radio ECO Activa (Ahorro)' : `Radio LIVE Activa (${status.voiceName})`;
       $('radioStateText').textContent = audioEngine.pttMode
-        ? 'Canal listo · Mantén ESPACIO para hablar'
+        ? 'Canal listo · Mantén ESPACIO o botón MOZA para hablar'
         : isEco
-        ? 'Canal ECO abierto · Habla en español (0 tokens en silencio)'
+        ? `Canal ECO abierto${wakeInfo} (di "para" para callar)`
         : 'Canal LIVE abierto · VAD con puerta de ruido activa';
-      $('waveBadge').textContent = audioEngine.pttMode ? 'PTT LISTO' : isEco ? 'ECO LISTO' : 'ESCUCHANDO';
+      $('waveBadge').textContent = audioEngine.pttMode ? 'PTT LISTO' : audioEngine.wakeWordEnabled ? 'PALABRA CLAVE' : isEco ? 'ECO LISTO' : 'ESCUCHANDO';
     }
   } else {
     $('aiPillText').textContent = 'Radio IA Desconectada';
@@ -363,6 +384,10 @@ $('pttHoldBtn').addEventListener('touchstart', (e) => { e.preventDefault(); star
 $('pttHoldBtn').addEventListener('touchend', stopPtt);
 
 window.addEventListener('keydown', (e) => {
+  if (e.code === 'Escape') {
+    triggerInstantSilence();
+    return;
+  }
   if (e.code === 'Space' && audioEngine.pttMode && document.activeElement.tagName !== 'INPUT') {
     e.preventDefault();
     startPtt();
@@ -375,6 +400,14 @@ window.addEventListener('keyup', (e) => {
   }
 });
 
+function triggerInstantSilence() {
+  audioEngine.interruptPlayback();
+  if (ws?.readyState === 1) {
+    ws.send(JSON.stringify({ type: 'speaking_state', role: 'engineer', active: false, level: 0 }));
+    ws.send(JSON.stringify({ type: 'silence_radio' }));
+  }
+}
+
 $('muteBtn').addEventListener('click', () => {
   audioEngine.micMuted = !audioEngine.micMuted;
   $('muteBtn').textContent = audioEngine.micMuted ? 'Mic: MUTE' : 'Mic: ON';
@@ -385,11 +418,148 @@ $('muteBtn').addEventListener('click', () => {
 });
 
 $('stopVoiceBtn')?.addEventListener('click', () => {
-  audioEngine.interruptPlayback();
-  if (ws?.readyState === 1) {
-    ws.send(JSON.stringify({ type: 'speaking_state', role: 'engineer', active: false, level: 0 }));
+  if (aiStatus.silenced) {
+    if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'resume_radio' }));
+  } else {
+    triggerInstantSilence();
   }
 });
+
+let lobbyModeActive = false;
+function updateLobbyModeUi(enabled) {
+  lobbyModeActive = Boolean(enabled);
+  const btn = $('lobbyModeBtn');
+  if (btn) {
+    btn.textContent = lobbyModeActive ? 'Modo Lobby: ON' : 'Modo Lobby: OFF';
+    btn.classList.toggle('active', lobbyModeActive);
+  }
+}
+
+$('lobbyModeBtn')?.addEventListener('click', () => {
+  const next = !lobbyModeActive;
+  updateLobbyModeUi(next);
+  // In Multiplayer Lobby Mode: enable Wake-Word (ignores lobby chat & in-game engineer), keep Spotter ON, lower volume gently
+  if ($('wakeWordToggle')) {
+    $('wakeWordToggle').checked = next;
+    audioEngine.setWakeWord(next, aiStatus.engineerName || 'Marco');
+  }
+  if (next && $('spotterToggle')) {
+    $('spotterToggle').checked = true;
+    if (ws?.readyState === 1) ws.send(JSON.stringify({ type: 'set_spotter', enabled: true }));
+  }
+  if (next && $('volSlider')) {
+    $('volSlider').value = '0.72';
+    audioEngine.setVolume(0.72);
+  }
+  if (ws?.readyState === 1) {
+    ws.send(JSON.stringify({ type: 'set_multiplayer_quiet', enabled: next }));
+  }
+  updateAiStatus(aiStatus);
+});
+
+$('spotterToggle')?.addEventListener('change', (e) => {
+  if (ws?.readyState === 1) {
+    ws.send(JSON.stringify({ type: 'set_spotter', enabled: e.target.checked }));
+  }
+});
+
+$('wakeWordToggle')?.addEventListener('change', (e) => {
+  audioEngine.setWakeWord(e.target.checked, aiStatus.engineerName || 'Marco');
+  updateAiStatus(aiStatus);
+  addMessage(
+    'system',
+    'FILTRO DE VOZ',
+    e.target.checked
+      ? `Palabra Clave ACTIVADA: solo responderá si dices "${aiStatus.engineerName || 'Marco'}", "Radio" o "Ingeniera" (o si dices "para"/"cállate").`
+      : 'Palabra Clave desactivada: escucha abierta normal.'
+  );
+});
+
+// ---- MOZA Steering Wheel / Gamepad API Support (PTT + Instant Stop buttons!) ----
+const wheelBindings = {
+  ptt: JSON.parse(localStorage.getItem('f1_wheel_ptt') || 'null'), // { gpId, btn }
+  stop: JSON.parse(localStorage.getItem('f1_wheel_stop') || 'null'),
+};
+let listeningForBind = null; // 'ptt' | 'stop' | null
+let prevWheelPtt = false;
+let prevWheelStop = false;
+
+function refreshWheelBindLabels() {
+  const pttBtn = $('bindWheelPttBtn');
+  const stopBtn = $('bindWheelStopBtn');
+  if (pttBtn) {
+    pttBtn.textContent = listeningForBind === 'ptt'
+      ? 'Pulsa un botón en tu MOZA...'
+      : wheelBindings.ptt !== null
+      ? `Volante PTT: Botón #${wheelBindings.ptt.btn}`
+      : 'Volante PTT: Sin asignar';
+  }
+  if (stopBtn) {
+    stopBtn.textContent = listeningForBind === 'stop'
+      ? 'Pulsa un botón en tu MOZA...'
+      : wheelBindings.stop !== null
+      ? `Volante Callar: Botón #${wheelBindings.stop.btn}`
+      : 'Volante Callar: Sin asignar';
+  }
+}
+
+$('bindWheelPttBtn')?.addEventListener('click', () => {
+  listeningForBind = listeningForBind === 'ptt' ? null : 'ptt';
+  refreshWheelBindLabels();
+});
+$('bindWheelStopBtn')?.addEventListener('click', () => {
+  listeningForBind = listeningForBind === 'stop' ? null : 'stop';
+  refreshWheelBindLabels();
+});
+refreshWheelBindLabels();
+
+function pollSteeringWheel() {
+  const pads = navigator.getGamepads ? navigator.getGamepads() : [];
+  for (const gp of pads) {
+    if (!gp || !gp.buttons) continue;
+
+    if (listeningForBind) {
+      for (let i = 0; i < gp.buttons.length; i++) {
+        if (gp.buttons[i]?.pressed) {
+          wheelBindings[listeningForBind] = { gpId: gp.id, btn: i };
+          localStorage.setItem(`f1_wheel_${listeningForBind}`, JSON.stringify(wheelBindings[listeningForBind]));
+          const which = listeningForBind;
+          listeningForBind = null;
+          refreshWheelBindLabels();
+          if ($('wheelBindStatus')) {
+            $('wheelBindStatus').textContent = `¡Asignado Botón #${i} de "${gp.id.slice(0, 28)}" para ${which === 'ptt' ? 'Hablar (PTT)' : 'Callar al instante'}!`;
+          }
+          if (which === 'ptt') setPttMode(true);
+          break;
+        }
+      }
+      continue;
+    }
+
+    if (wheelBindings.ptt && gp.id === wheelBindings.ptt.gpId) {
+      const pressed = Boolean(gp.buttons[wheelBindings.ptt.btn]?.pressed);
+      if (pressed && !prevWheelPtt) {
+        if (!audioEngine.pttMode) setPttMode(true);
+        startPtt();
+      } else if (!pressed && prevWheelPtt) {
+        stopPtt();
+      }
+      prevWheelPtt = pressed;
+    }
+
+    if (wheelBindings.stop && gp.id === wheelBindings.stop.gpId) {
+      const pressed = Boolean(gp.buttons[wheelBindings.stop.btn]?.pressed);
+      if (pressed && !prevWheelStop) {
+        triggerInstantSilence();
+      }
+      prevWheelStop = pressed;
+    }
+  }
+  requestAnimationFrame(pollSteeringWheel);
+}
+if (typeof navigator !== 'undefined' && 'getGamepads' in navigator) {
+  requestAnimationFrame(pollSteeringWheel);
+}
 
 $('volSlider')?.addEventListener('input', (e) => {
   audioEngine.setVolume(e.target.value);
@@ -700,7 +870,17 @@ function renderTelemetry(s) {
   const modeDisplay = s.session.sessionModeLabel && s.session.sessionModeLabel !== 'Sin sesión'
     ? s.session.sessionModeLabel
     : s.session.sessionTypeName;
-  $('sessionSubtitle').textContent = `${modeDisplay} · ${s.driver.team} · ${s.driver.name}`;
+  const mpTag = s.session.networkGame ? ' · MULTIJUGADOR' : '';
+  $('sessionSubtitle').textContent = `${modeDisplay}${mpTag} · ${s.driver.team} · ${s.driver.name}`;
+
+  if (s.session.networkGame && !mpLobbyNotified && !lobbyModeActive) {
+    mpLobbyNotified = true;
+    addMessage(
+      'system',
+      'SALA MULTIJUGADOR DETECTADA',
+      'Pulsa "Modo Lobby: OFF" para activar el modo anti-fatiga (Palabra Clave + solo Spotter delante/atrás y críticas).'
+    );
+  }
 
   const banner = $('flagBanner');
   if (s.session.safetyCarStatus === 1 || s.session.safetyCarStatus === 2) {

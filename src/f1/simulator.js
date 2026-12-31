@@ -177,6 +177,24 @@ export class F125TelemetrySimulator {
         this.warnings = 3;
         this._emitLapData();
         break;
+      case 'rival_ahead':
+        this.gapAheadMs = 450;
+        this.gapBehindMs = 2400;
+        this._emitCarTelemetry();
+        this._emitLapData();
+        break;
+      case 'rival_behind':
+        this.gapAheadMs = 2400;
+        this.gapBehindMs = 520;
+        this._emitCarTelemetry();
+        this._emitLapData();
+        break;
+      case 'rival_both':
+        this.gapAheadMs = 480;
+        this.gapBehindMs = 550;
+        this._emitCarTelemetry();
+        this._emitLapData();
+        break;
       case 'pit_fresh_tyres':
         this.pitStops += 1;
         this.tyreCompound = this.rainChance5m >= 60 ? 7 : 18; // Inters if rain else Hard
